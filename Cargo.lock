@@ -166,6 +166,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bob-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arch-schema",
+ "mesh-gen",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2418,6 +2429,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arch-schema",
+ "bob-bridge",
  "cad-import",
  "image-gen",
  "interior-model",

@@ -16,6 +16,7 @@ arch-schema.workspace = true
 cad-import.workspace = true
 interior-model.workspace = true
 mesh-gen.workspace = true
+bob-bridge.workspace = true
 image-gen = { path = "../../crates/image-gen" }
 serde.workspace = true
 serde_json.workspace = true

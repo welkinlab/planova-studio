@@ -6,6 +6,7 @@ members = [
     "crates/interior-model",
     "crates/mesh-gen",
     "crates/ai-agent",
+    "crates/bob-bridge",
     "crates/image-gen",
     "crates/project-store",
     "app/src-tauri",
@@ -30,3 +31,4 @@ arch-schema = { path = "crates/arch-schema" }
 cad-import = { path = "crates/cad-import" }
 interior-model = { path = "crates/interior-model" }
 mesh-gen = { path = "crates/mesh-gen" }
+bob-bridge = { path = "crates/bob-bridge" }

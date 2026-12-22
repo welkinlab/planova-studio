@@ -9,11 +9,18 @@ import {
 } from "./viewport/InteriorViewport";
 import { Minimap } from "./components/Minimap";
 import { LegendGallery } from "./components/LegendGallery";
-import type { CadLegend, CameraLiveState, ExportedPass, ScenePayload } from "./types";
+import { BobPanel } from "./components/BobPanel";
+import type {
+  BobPlacedModel,
+  CadLegend,
+  CameraLiveState,
+  ExportedPass,
+  ScenePayload,
+} from "./types";
 
 type WorkspaceView = "3d" | "plan" | "legends";
 type LeftTab = "layers" | "items";
-type RightTab = "camera" | "render";
+type RightTab = "camera" | "bob" | "render";
 
 const FOCAL_PRESETS = [16, 20, 24, 28, 35, 50];
 const WALL_THICK_PRESETS = [0.12, 0.2, 0.24];
@@ -78,7 +85,9 @@ export const App: React.FC = () => {
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [showFrameGuide, setShowFrameGuide] = useState(false);
-  const [lightboxPass, setLightboxPass] = useState<ExportedPass | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ label: string; dataUrl: string } | null>(
+    null
+  );
   const [itemSearch, setItemSearch] = useState("");
   const [activeCamPreset, setActiveCamPreset] = useState<string>("birdeye");
 
@@ -667,6 +676,41 @@ export const App: React.FC = () => {
                 </div>
               </section>
             </div>
+          ) : rightTab === "bob" ? (
+            <BobPanel
+              sunAzimuthDeg={opts.sunAzimuthDeg}
+              sunAltitudeDeg={opts.sunAltitudeDeg}
+              showCeiling={opts.showCeiling}
+              showFurniture={opts.showFurniture}
+              getCameraPreset={() => vpRef.current?.getCameraPreset(roomName) ?? null}
+              onPlaceGlbModel={async (model: BobPlacedModel, glbBytes: ArrayBuffer) => {
+                await vpRef.current?.upsertBobGlbModel(
+                  model.id,
+                  glbBytes,
+                  model.position_cad,
+                  model.yaw_deg,
+                  model.scale
+                );
+              }}
+              onUpdatePlacedTransform={(id, posCad, yawDeg, scale) => {
+                vpRef.current?.updateBobModelTransform(id, posCad, yawDeg, scale);
+              }}
+              onRemovePlacedModel={(id) => {
+                vpRef.current?.removeBobModel(id);
+              }}
+              onFocusCadPoint={(cx, cy) => {
+                setViewMode("3d");
+                setActiveCamPreset("walk");
+                vpRef.current?.teleportToCadPoint(cx, cy - 2.0, cx, cy, 24);
+                patchOpts({
+                  cameraMode: "walk",
+                  showCeiling: false,
+                  activeTool: "navigate",
+                });
+              }}
+              onOpenLightbox={(img) => setLightboxImage(img)}
+              onStatusMsg={(msg) => setStatusMsg(msg)}
+            />
           ) : (
             <div className="panel-scroll">
               <div className="panel-sec">
@@ -902,7 +946,13 @@ export const App: React.FC = () => {
               className={rightTab === "camera" ? "active" : ""}
               onClick={() => setRightTab("camera")}
             >
-              相机与光影
+              相机光影
+            </button>
+            <button
+              className={rightTab === "bob" ? "active" : ""}
+              onClick={() => setRightTab("bob")}
+            >
+              Bob 光追
             </button>
             <button
               className={rightTab === "render" ? "active" : ""}
@@ -1008,6 +1058,41 @@ export const App: React.FC = () => {
                 </label>
               </section>
             </div>
+          ) : rightTab === "bob" ? (
+            <BobPanel
+              sunAzimuthDeg={opts.sunAzimuthDeg}
+              sunAltitudeDeg={opts.sunAltitudeDeg}
+              showCeiling={opts.showCeiling}
+              showFurniture={opts.showFurniture}
+              getCameraPreset={() => vpRef.current?.getCameraPreset(roomName) ?? null}
+              onPlaceGlbModel={async (model: BobPlacedModel, glbBytes: ArrayBuffer) => {
+                await vpRef.current?.upsertBobGlbModel(
+                  model.id,
+                  glbBytes,
+                  model.position_cad,
+                  model.yaw_deg,
+                  model.scale
+                );
+              }}
+              onUpdatePlacedTransform={(id, posCad, yawDeg, scale) => {
+                vpRef.current?.updateBobModelTransform(id, posCad, yawDeg, scale);
+              }}
+              onRemovePlacedModel={(id) => {
+                vpRef.current?.removeBobModel(id);
+              }}
+              onFocusCadPoint={(cx, cy) => {
+                setViewMode("3d");
+                setActiveCamPreset("walk");
+                vpRef.current?.teleportToCadPoint(cx, cy - 2.0, cx, cy, 24);
+                patchOpts({
+                  cameraMode: "walk",
+                  showCeiling: false,
+                  activeTool: "navigate",
+                });
+              }}
+              onOpenLightbox={(img) => setLightboxImage(img)}
+              onStatusMsg={(msg) => setStatusMsg(msg)}
+            />
           ) : (
             <div className="panel-scroll">
               <section className="panel-sec">
@@ -1060,7 +1145,7 @@ export const App: React.FC = () => {
                       <div
                         key={p.name}
                         className="pass-card"
-                        onClick={() => setLightboxPass(p)}
+                        onClick={() => setLightboxImage({ label: p.label, dataUrl: p.dataUrl })}
                         title="点击全屏查看大图"
                       >
                         <img src={p.dataUrl} alt={p.label} />
@@ -1076,17 +1161,17 @@ export const App: React.FC = () => {
         </aside>
       </div>
 
-      {/* Fullscreen Lightbox for inspecting exported AI reference passes */}
-      {lightboxPass && (
-        <div className="lightbox-backdrop" onClick={() => setLightboxPass(null)}>
+      {/* Fullscreen Lightbox for inspecting exported AI reference passes & Bob renders */}
+      {lightboxImage && (
+        <div className="lightbox-backdrop" onClick={() => setLightboxImage(null)}>
           <div className="lightbox-box" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-top">
-              <strong>{lightboxPass.label}</strong>
-              <button className="btn-ghost" onClick={() => setLightboxPass(null)}>
+              <strong>{lightboxImage.label}</strong>
+              <button className="btn-ghost" onClick={() => setLightboxImage(null)}>
                 关闭 (Esc)
               </button>
             </div>
-            <img src={lightboxPass.dataUrl} alt={lightboxPass.label} />
+            <img src={lightboxImage.dataUrl} alt={lightboxImage.label} />
           </div>
         </div>
       )}

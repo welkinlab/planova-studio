@@ -158,3 +158,66 @@ export interface CameraLiveState {
   yawRad: number;
   focalLengthMm: number;
 }
+
+export interface BobStatus {
+  available: boolean;
+  binary_path: string | null;
+  version: string | null;
+  devices: string[];
+  supports_gpu: boolean;
+  install_hint: string;
+}
+
+export interface BobPresetTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  default_material: string;
+  script: string;
+}
+
+export interface BobPartDiagnostic {
+  faces: number;
+  watertight: boolean;
+  volume: number;
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  material?: string | null;
+  boundary_edges: number;
+  non_manifold_edges: number;
+  components?: number | null;
+  genus?: number | null;
+}
+
+export interface BobEvalPayload {
+  ok: boolean;
+  elapsed_ms: number;
+  error: string | null;
+  parts: Record<string, BobPartDiagnostic>;
+  warnings: string[];
+  log: string[];
+  render_stats: string | null;
+  glb_base64: string | null;
+  preview_data_url: string | null;
+}
+
+export interface BobPlacedModel {
+  id: string;
+  name: string;
+  script: string;
+  position_cad: [number, number, number];
+  yaw_deg: number;
+  scale: number;
+  material_preset: string;
+  preview_data_url?: string | null;
+}
+
+export interface BobSceneRenderPayload {
+  image_data_url: string;
+  elapsed_ms: number;
+  render_stats: string | null;
+  pipe_script: string;
+  warnings: string[];
+  saved_path: string | null;
+}

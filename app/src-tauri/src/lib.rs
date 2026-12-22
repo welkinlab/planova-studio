@@ -1,9 +1,14 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use arch_schema::{
     CadLegend, CadUnderlay, CameraPreset, ImportReport, InteriorDocument, OpeningKind, Point2,
     SunState,
+};
+use bob_bridge::{
+    builtin_presets, detect_bob, eval_bob_script, render_scene_with_bob, BobEvalRequest,
+    BobPartDiagnostic, BobPresetTemplate, BobSceneRenderRequest, BobStatus,
 };
 use cad_import::import_dxf_interior;
 use image_gen::{assemble_interior_prompt, PromptInput};
@@ -50,6 +55,60 @@ pub struct SavePassesResult {
     pub output_dir: String,
     pub prompt: String,
     pub files: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BobEvalPayload {
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+    pub parts: HashMap<String, BobPartDiagnostic>,
+    pub warnings: Vec<String>,
+    pub log: Vec<String>,
+    pub render_stats: Option<String>,
+    pub glb_base64: Option<String>,
+    pub preview_data_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BobSceneRenderArgs {
+    #[serde(flatten)]
+    pub request: BobSceneRenderRequest,
+    pub save_tag: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BobSceneRenderPayload {
+    pub image_data_url: String,
+    pub elapsed_ms: u64,
+    pub render_stats: Option<String>,
+    pub pipe_script: String,
+    pub warnings: Vec<String>,
+    pub saved_path: Option<String>,
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -321,6 +380,96 @@ fn save_passes(args: SavePassesArgs) -> Result<SavePassesResult, String> {
     })
 }
 
+#[tauri::command]
+fn bob_status() -> BobStatus {
+    let root = find_workspace_root();
+    detect_bob(Some(&root))
+}
+
+#[tauri::command]
+fn bob_presets() -> Vec<BobPresetTemplate> {
+    builtin_presets()
+}
+
+#[tauri::command]
+async fn bob_eval_model(args: BobEvalRequest) -> Result<BobEvalPayload, String> {
+    let root = find_workspace_root();
+    let res = tauri::async_runtime::spawn_blocking(move || eval_bob_script(&args, Some(&root)))
+        .await
+        .map_err(|e| format!("Bob 执行任务异常: {e}"))?
+        .map_err(|e| format!("{e:#}"))?;
+
+    Ok(BobEvalPayload {
+        ok: res.ok,
+        elapsed_ms: res.elapsed_ms,
+        error: res.error,
+        parts: res.parts,
+        warnings: res.warnings,
+        log: res.log,
+        render_stats: res.render_stats,
+        glb_base64: res.glb_bytes.as_deref().map(encode_base64),
+        preview_data_url: res
+            .preview_png_bytes
+            .as_deref()
+            .map(|b| format!("data:image/png;base64,{}", encode_base64(b))),
+    })
+}
+
+#[tauri::command]
+async fn bob_render_scene(
+    args: BobSceneRenderArgs,
+    state: State<'_, AppState>,
+) -> Result<BobSceneRenderPayload, String> {
+    let doc = state.store.lock().unwrap().document().clone();
+    let root = find_workspace_root();
+    let safe_tag = match args.save_tag.as_deref() {
+        Some(t) if !t.trim().is_empty() => Some(validate_safe_tag(t)?.to_string()),
+        _ => None,
+    };
+    let request = args.request;
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let meshes = build_document_meshes(&doc);
+        render_scene_with_bob(&request, &meshes, Some(&root))
+    })
+    .await
+    .map_err(|e| format!("Bob 渲染任务异常: {e}"))?
+    .map_err(|e| format!("{e:#}"))?;
+
+    let mut saved_path = None;
+    if let Some(tag) = safe_tag {
+        let root = find_workspace_root();
+        let renders_root = root.join("exports").join("renders");
+        std::fs::create_dir_all(&renders_root)
+            .map_err(|e| format!("创建渲染根目录失败: {e}"))?;
+        let canonical_root = renders_root
+            .canonicalize()
+            .map_err(|e| format!("解析渲染根目录失败: {e}"))?;
+        let out_dir = canonical_root.join(&tag);
+        std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建渲染目录失败: {e}"))?;
+        let canonical_out = out_dir
+            .canonicalize()
+            .map_err(|e| format!("解析渲染目录失败: {e}"))?;
+        if !canonical_out.starts_with(&canonical_root) {
+            return Err("渲染保存路径越界，已拒绝写入".to_string());
+        }
+        let png_path = canonical_out.join("bob_render.png");
+        std::fs::write(&png_path, &res.png_bytes)
+            .map_err(|e| format!("写入渲染图失败: {e}"))?;
+        let _ = std::fs::write(canonical_out.join("scene.pipe"), &res.pipe_script);
+        saved_path = Some(png_path.display().to_string());
+    }
+
+    Ok(BobSceneRenderPayload {
+        image_data_url: format!("data:image/png;base64,{}", encode_base64(&res.png_bytes)),
+        elapsed_ms: res.elapsed_ms,
+        render_stats: res.render_stats,
+        pipe_script: res.pipe_script,
+        warnings: res.warnings,
+        saved_path,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -341,6 +490,10 @@ pub fn run() {
             undo_edit,
             redo_edit,
             save_passes,
+            bob_status,
+            bob_presets,
+            bob_eval_model,
+            bob_render_scene,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Planova Studio 失败");
