@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import type { CameraLiveState, InteriorDocument } from "../types";
+import { IconCompass, IconX } from "./Icons";
 
 interface MinimapProps {
   doc: InteriorDocument;
@@ -50,13 +51,12 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
     onTeleport(cadX, cadY);
   };
 
-  // Compute live camera horizontal FOV cone in CAD coordinates
   let conePoints = "";
   if (camera) {
     const [cx, cy] = camera.posCad;
     const [tx, ty] = camera.targetCad;
     const dirAng = Math.atan2(ty - cy, tx - cx);
-    const halfFov = Math.atan(18 / Math.max(camera.focalLengthMm, 12)); // 36mm full-frame half-width
+    const halfFov = Math.atan(18 / Math.max(camera.focalLengthMm, 12));
     const coneLen = 3.2;
     const lx = cx + Math.cos(dirAng - halfFov) * coneLen;
     const ly = cy + Math.sin(dirAng - halfFov) * coneLen;
@@ -68,7 +68,8 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
   if (collapsed) {
     return (
       <button className="minimap-pill" onClick={() => setCollapsed(false)}>
-        户型导航
+        <IconCompass size={14} />
+        <span>平面定位</span>
       </button>
     );
   }
@@ -76,13 +77,9 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
   return (
     <div className="minimap-card">
       <div className="minimap-header">
-        <span className="minimap-title">户型导航 · 点击瞬移</span>
-        <button
-          className="icon-tiny"
-          onClick={() => setCollapsed(true)}
-          title="收起小地图"
-        >
-          ×
+        <span className="minimap-title">点击平面跳转机位</span>
+        <button className="icon-tiny" onClick={() => setCollapsed(true)} title="收起小地图">
+          <IconX size={13} />
         </button>
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} className="minimap-svg" onClick={handleClick}>
@@ -93,13 +90,12 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
             y={toSvgY(f.center.y + f.size_m[1] * 0.5)}
             width={f.size_m[0]}
             height={f.size_m[1]}
-            fill="rgba(245, 158, 11, 0.18)"
+            fill="rgba(245, 158, 11, 0.2)"
             stroke="rgba(245, 158, 11, 0.55)"
             strokeWidth={0.04}
           />
         ))}
         {doc.walls.map((w) => {
-          // 跳过门过梁与飘窗顶板，使小地图保持清晰平面剖切（门洞贯通可见）
           if (w.role === "lintel" || w.role === "bay_window_soffit") return null;
           if (w.role === "beam") {
             return (
@@ -118,11 +114,11 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
           }
           const fillColor =
             w.role === "structural_column"
-              ? "#f8fafc"
+              ? "#f3f2ee"
               : w.role === "flue"
               ? "#a855f7"
               : w.role === "bay_window_sill"
-              ? "rgba(56, 189, 248, 0.35)"
+              ? "rgba(77, 163, 255, 0.35)"
               : w.role === "ac_ledge"
               ? "rgba(100, 116, 139, 0.28)"
               : w.role === "window_sill"
@@ -154,8 +150,8 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
             {conePoints && (
               <polygon
                 points={conePoints}
-                fill="rgba(56, 189, 248, 0.24)"
-                stroke="rgba(56, 189, 248, 0.7)"
+                fill="rgba(77, 163, 255, 0.26)"
+                stroke="rgba(77, 163, 255, 0.78)"
                 strokeWidth={0.06}
               />
             )}
@@ -163,8 +159,8 @@ export const Minimap: React.FC<MinimapProps> = ({ doc, camera, onTeleport }) => 
               cx={toSvgX(camera.posCad[0])}
               cy={toSvgY(camera.posCad[1])}
               r={0.28}
-              fill="#38bdf8"
-              stroke="#0f172a"
+              fill="#4da3ff"
+              stroke="#111214"
               strokeWidth={0.08}
             />
           </g>

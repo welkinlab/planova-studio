@@ -1,24 +1,14 @@
-import React, { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import type {
-  BobEvalPayload,
-  BobPlacedModel,
-  BobPresetTemplate,
-  BobSceneRenderPayload,
-  BobStatus,
-  CameraPreset,
-} from "../types";
+import React, { useState } from "react";
+import { invokeBackend } from "../api/backend";
+import type { BobEvalPayload, BobPlacedModel, BobPresetTemplate, BobStatus } from "../types";
+import { IconChevronDown, IconChevronRight, IconCode, IconCube, IconX } from "./Icons";
 
 interface BobPanelProps {
-  sunAzimuthDeg: number;
-  sunAltitudeDeg: number;
-  showCeiling: boolean;
-  showFurniture: boolean;
-  getCameraPreset: () => CameraPreset | null;
-  onPlaceGlbModel: (
-    model: BobPlacedModel,
-    glbBytes: ArrayBuffer
-  ) => Promise<void>;
+  status: BobStatus | null;
+  presets: BobPresetTemplate[];
+  placedModels: BobPlacedModel[];
+  useGpu: boolean;
+  onPlaceGlbModel: (model: BobPlacedModel, glbBytes: ArrayBuffer | null) => Promise<void>;
   onUpdatePlacedTransform: (
     id: string,
     posCad: [number, number, number],
@@ -31,18 +21,6 @@ interface BobPanelProps {
   onStatusMsg: (msg: string) => void;
 }
 
-const RENDER_QUALITIES = [
-  { id: "fast", label: "快速 (800×534 · 24spp)", width: 800, height: 534, spp: 24 },
-  { id: "std", label: "标准 (1280×854 · 48spp)", width: 1280, height: 854, spp: 48 },
-  { id: "high", label: "高清 (1600×1066 · 96spp)", width: 1600, height: 1066, spp: 96 },
-];
-
-const RENDER_STYLES = [
-  { id: "interior_daylight", label: "自然天光室内（实景材质）" },
-  { id: "clay_studio", label: "建筑白模棚拍（纯净素模）" },
-  { id: "warm_evening", label: "黄昏暖调室内（氛围灯光）" },
-];
-
 function base64ToArrayBuffer(b64: string): ArrayBuffer {
   const bin = atob(b64);
   const len = bin.length;
@@ -54,11 +32,10 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
 export const BobPanel: React.FC<BobPanelProps> = ({
-  sunAzimuthDeg,
-  sunAltitudeDeg,
-  showCeiling,
-  showFurniture,
-  getCameraPreset,
+  status,
+  presets,
+  placedModels,
+  useGpu,
   onPlaceGlbModel,
   onUpdatePlacedTransform,
   onRemovePlacedModel,
@@ -66,49 +43,23 @@ export const BobPanel: React.FC<BobPanelProps> = ({
   onOpenLightbox,
   onStatusMsg,
 }) => {
-  const [status, setStatus] = useState<BobStatus | null>(null);
-  const [presets, setPresets] = useState<BobPresetTemplate[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
-  const [modelName, setModelName] = useState<string>("胡桃木圆角茶几");
-  const [materialPreset, setMaterialPreset] = useState<string>("walnut");
-  const [script, setScript] = useState<string>("");
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(presets[0]?.id ?? "");
+  const [modelName, setModelName] = useState<string>(presets[0]?.name ?? "胡桃木圆角茶几");
+  const [materialPreset, setMaterialPreset] = useState<string>(
+    presets[0]?.default_material ?? "walnut"
+  );
+  const [script, setScript] = useState<string>(presets[0]?.script ?? "");
+  const [showCodeEditor, setShowCodeEditor] = useState<boolean>(false);
 
-  // Scene Path-Tracing Render state
-  const [renderStyle, setRenderStyle] = useState<string>("interior_daylight");
-  const [qualityId, setQualityId] = useState<string>("fast");
-  const [useGpu, setUseGpu] = useState<boolean>(true);
-  const [renderingScene, setRenderingScene] = useState<boolean>(false);
-  const [sceneRender, setSceneRender] = useState<BobSceneRenderPayload | null>(null);
-
-  // Script -> GLB state
   const [posX, setPosX] = useState<number>(0);
   const [posY, setPosY] = useState<number>(0);
   const [posZ, setPosZ] = useState<number>(0);
   const [yawDeg, setYawDeg] = useState<number>(0);
-  const [buildingModel, setBuildingModel] = useState<boolean>(false);
+  const [buildingId, setBuildingId] = useState<string | null>(null);
   const [evalRes, setEvalRes] = useState<BobEvalPayload | null>(null);
-  const [placedModels, setPlacedModels] = useState<BobPlacedModel[]>([]);
 
-  useEffect(() => {
-    invoke<BobStatus>("bob_status")
-      .then((st) => {
-        setStatus(st);
-        setUseGpu(st.supports_gpu);
-      })
-      .catch(() => setStatus(null));
-
-    invoke<BobPresetTemplate[]>("bob_presets")
-      .then((list) => {
-        setPresets(list);
-        if (list.length > 0) {
-          setSelectedPresetId(list[0].id);
-          setModelName(list[0].name);
-          setMaterialPreset(list[0].default_material);
-          setScript(list[0].script);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const activeScript = script || presets[0]?.script || "";
+  const activeName = modelName || presets[0]?.name || "Bob 摆件";
 
   const handleSelectPreset = (preset: BobPresetTemplate) => {
     setSelectedPresetId(preset.id);
@@ -118,60 +69,19 @@ export const BobPanel: React.FC<BobPanelProps> = ({
     setEvalRes(null);
   };
 
-  const handleRenderScene = async () => {
-    const cam = getCameraPreset();
-    if (!cam) return;
-    const q = RENDER_QUALITIES.find((x) => x.id === qualityId) ?? RENDER_QUALITIES[0];
-    setRenderingScene(true);
-    onStatusMsg("正在使用 Bob 物理路径追踪渲染当前机位...");
+  const buildAndDrop = async (
+    targetScript: string,
+    targetName: string,
+    targetMat: string,
+    busyKey: string
+  ) => {
+    if (!targetScript.trim()) return;
+    setBuildingId(busyKey);
+    onStatusMsg(`正在生成「${targetName}」3D 模型...`);
     try {
-      const saveTag = `bob-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
-      const res = await invoke<BobSceneRenderPayload>("bob_render_scene", {
+      const res = await invokeBackend<BobEvalPayload>("bob_eval_model", {
         args: {
-          camera_pos_cad: cam.position,
-          camera_target_cad: cam.target,
-          focal_length_mm: cam.focal_length_mm,
-          sun: {
-            azimuth_deg: sunAzimuthDeg,
-            altitude_deg: sunAltitudeDeg,
-            color_temp_k: 5200,
-          },
-          show_ceiling: showCeiling,
-          show_furniture: showFurniture,
-          width: q.width,
-          height: q.height,
-          spp: q.spp,
-          use_gpu: useGpu,
-          style_mode: renderStyle,
-          placed_models: placedModels.map((m) => ({
-            id: m.id,
-            name: m.name,
-            script: m.script,
-            position_cad: m.position_cad,
-            yaw_deg: m.yaw_deg,
-            scale: m.scale,
-            material_preset: m.material_preset,
-          })),
-          save_tag: saveTag,
-        },
-      });
-      setSceneRender(res);
-      onStatusMsg(`Bob 光追渲染完成（${res.elapsed_ms}ms）`);
-    } catch (e) {
-      onStatusMsg(`Bob 渲染失败: ${String(e)}`);
-    } finally {
-      setRenderingScene(false);
-    }
-  };
-
-  const handleBuildAndPlace = async () => {
-    if (!script.trim()) return;
-    setBuildingModel(true);
-    onStatusMsg("正在运行 Bob 构建参数化实体并生成 GLB...");
-    try {
-      const res = await invoke<BobEvalPayload>("bob_eval_model", {
-        args: {
-          script,
+          script: targetScript,
           export_glb: true,
           render_preview: true,
           width: 480,
@@ -181,218 +91,114 @@ export const BobPanel: React.FC<BobPanelProps> = ({
         },
       });
       setEvalRes(res);
-      if (!res.ok || !res.glb_base64) {
-        onStatusMsg(`Bob 建模报错: ${res.error ?? "未输出 GLB"}`);
+      if (!res.ok) {
+        onStatusMsg(`生成失败: ${res.error ?? "脚本错误"}`);
         return;
       }
       const id = `bob-${Date.now().toString(36)}`;
       const placed: BobPlacedModel = {
         id,
-        name: modelName.trim() || "Bob 实体",
-        script,
+        name: targetName.trim() || "自定义摆件",
+        script: targetScript,
         position_cad: [posX, posY, posZ],
         yaw_deg: yawDeg,
         scale: 1.0,
-        material_preset: materialPreset,
+        material_preset: targetMat,
         preview_data_url: res.preview_data_url,
       };
-      const buf = base64ToArrayBuffer(res.glb_base64);
+      const buf = res.glb_base64 ? base64ToArrayBuffer(res.glb_base64) : null;
       await onPlaceGlbModel(placed, buf);
-      setPlacedModels((prev) => [placed, ...prev]);
-      onStatusMsg(`已将 Bob 模型「${placed.name}」加载至 3D 视口（${res.elapsed_ms}ms）`);
+      onStatusMsg(`已放入「${placed.name}」（${res.elapsed_ms}ms）`);
     } catch (e) {
-      onStatusMsg(`Bob 建模失败: ${String(e)}`);
+      onStatusMsg(`生成失败: ${String(e)}`);
     } finally {
-      setBuildingModel(false);
+      setBuildingId(null);
     }
-  };
-
-  const updateModelField = (
-    id: string,
-    patch: Partial<Pick<BobPlacedModel, "position_cad" | "yaw_deg" | "scale">>
-  ) => {
-    setPlacedModels((prev) =>
-      prev.map((m) => {
-        if (m.id !== id) return m;
-        const next = { ...m, ...patch };
-        onUpdatePlacedTransform(id, next.position_cad, next.yaw_deg, next.scale);
-        return next;
-      })
-    );
-  };
-
-  const handleRemove = (id: string) => {
-    onRemovePlacedModel(id);
-    setPlacedModels((prev) => prev.filter((m) => m.id !== id));
-    onStatusMsg("已移除场景中的 Bob 模型");
   };
 
   const partEntries = evalRes ? Object.entries(evalRes.parts) : [];
 
   return (
     <div className="panel-scroll">
-      {/* Bob Engine Status */}
+      {/* Compact Engine Indicator */}
       <section className="panel-sec">
-        <h3>Bob 3D 光追引擎</h3>
-        {status ? (
-          status.available ? (
-            <div className="bob-status-box ok">
-              <div className="bob-status-head">
-                <span className="bob-dot ok" />
-                <strong>{status.version ?? "Bob Ready"}</strong>
-                {status.bundled && <span className="bob-badge">内置引擎</span>}
-                {status.supports_gpu && <span className="bob-badge">Metal GPU</span>}
-              </div>
-              {status.devices.length > 0 && (
-                <div className="bob-device-lines">
-                  {status.devices.map((d) => (
-                    <div key={d}>{d}</div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="bob-status-box err">
-              <div className="bob-status-head">
-                <span className="bob-dot err" />
-                <strong>未检测到 bob 二进制</strong>
-              </div>
-              <p className="bob-hint">{status.install_hint}</p>
-            </div>
-          )
-        ) : (
-          <div className="empty-hint">正在检测本机 Bob 引擎...</div>
-        )}
-      </section>
-
-      {/* Section 1: One-click Path-Traced Scene Render */}
-      <section className="panel-sec">
-        <h3>一键本地光追渲染</h3>
-        <label className="field-label">渲染氛围</label>
-        <select
-          className="text-input"
-          value={renderStyle}
-          onChange={(e) => setRenderStyle(e.target.value)}
-        >
-          {RENDER_STYLES.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-
-        <label className="field-label">分辨率与采样</label>
-        <select
-          className="text-input"
-          value={qualityId}
-          onChange={(e) => setQualityId(e.target.value)}
-        >
-          {RENDER_QUALITIES.map((q) => (
-            <option key={q.id} value={q.id}>
-              {q.label}
-            </option>
-          ))}
-        </select>
-
-        {status?.supports_gpu && (
-          <label className="toggle-row">
-            <span>启用 Metal GPU 硬件光追</span>
-            <input
-              type="checkbox"
-              checked={useGpu}
-              onChange={(e) => setUseGpu(e.target.checked)}
-            />
-          </label>
-        )}
-
-        <button
-          className="btn btn-primary full-width"
-          disabled={!status?.available || renderingScene}
-          onClick={handleRenderScene}
-        >
-          {renderingScene ? "光追渲染中..." : "按当前机位光追渲染"}
-        </button>
-
-        {sceneRender && (
-          <div className="bob-render-result">
-            <div
-              className="pass-card"
-              onClick={() =>
-                onOpenLightbox({
-                  label: `Bob 光追渲染 (${sceneRender.elapsed_ms}ms)`,
-                  dataUrl: sceneRender.image_data_url,
-                })
-              }
-              title="点击放大查看高清渲染图"
-            >
-              <img src={sceneRender.image_data_url} alt="Bob 光追渲染结果" />
-              <span>Bob 光追成图 · {sceneRender.elapsed_ms}ms（点击放大）</span>
-            </div>
-            {sceneRender.render_stats && (
-              <div className="bob-stats-line">{sceneRender.render_stats}</div>
-            )}
-            {sceneRender.saved_path && (
-              <div className="saved-note">已保存：{sceneRender.saved_path}</div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Section 2: Parametric .pipe Modeling -> GLB in Viewport */}
-      <section className="panel-sec">
-        <h3>参数化建模 (.pipe → GLB)</h3>
-        <div className="bob-preset-grid">
-          {presets.map((p) => (
-            <button
-              key={p.id}
-              className={selectedPresetId === p.id ? "chip active" : "chip"}
-              onClick={() => handleSelectPreset(p)}
-              title={p.description}
-            >
-              {p.name}
-            </button>
-          ))}
+        <div className="sec-head-row">
+          <h3>家具摆件库</h3>
+          {status?.available && (
+            <span className="engine-pill ok">
+              <i className="dot" />
+              {status.bundled ? "内置 Bob" : "Bob"}
+            </span>
+          )}
         </div>
 
-        <label className="field-label">构件名称</label>
-        <input
-          className="text-input"
-          value={modelName}
-          onChange={(e) => setModelName(e.target.value)}
-        />
+        {status && !status.available && (
+          <div className="bob-status-box err">
+            <strong>未检测到 Bob 引擎</strong>
+            <p className="bob-hint">{status.install_hint}</p>
+          </div>
+        )}
 
-        <label className="field-label">Bob-Pipe 脚本（Z 向上 · 米）</label>
-        <textarea
-          className="text-input pipe-editor"
-          rows={7}
-          spellCheck={false}
-          value={script}
-          onChange={(e) => setScript(e.target.value)}
-        />
+        {/* Visual Preset Cards — 1 click to select, quick button to drop directly */}
+        <div className="preset-card-grid">
+          {presets.map((p) => {
+            const isSelected = (selectedPresetId || presets[0]?.id) === p.id;
+            const isBusy = buildingId === p.id;
+            return (
+              <div
+                key={p.id}
+                className={isSelected ? "preset-card active" : "preset-card"}
+                onClick={() => handleSelectPreset(p)}
+              >
+                <div className="preset-card-top">
+                  <span className="preset-cat">{p.category}</span>
+                  <IconCube size={14} className="preset-icon" />
+                </div>
+                <strong className="preset-name">{p.name}</strong>
+                <p className="preset-desc">{p.description}</p>
+                <button
+                  className="btn-card-action"
+                  disabled={!status?.available || buildingId !== null}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectPreset(p);
+                    buildAndDrop(p.script, p.name, p.default_material, p.id);
+                  }}
+                >
+                  {isBusy ? "生成中..." : "+ 放入房间"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
+      {/* Placement Position */}
+      <section className="panel-sec">
+        <h3>放置坐标</h3>
         <div className="bob-coord-grid">
           <label>
-            <span>X (m)</span>
+            <span>X (米)</span>
             <input
               type="number"
-              step={0.1}
+              step={0.2}
               className="text-input"
               value={posX}
               onChange={(e) => setPosX(parseFloat(e.target.value) || 0)}
             />
           </label>
           <label>
-            <span>Y (m)</span>
+            <span>Y (米)</span>
             <input
               type="number"
-              step={0.1}
+              step={0.2}
               className="text-input"
               value={posY}
               onChange={(e) => setPosY(parseFloat(e.target.value) || 0)}
             />
           </label>
           <label>
-            <span>Z (m)</span>
+            <span>离地 Z</span>
             <input
               type="number"
               step={0.05}
@@ -412,66 +218,12 @@ export const BobPanel: React.FC<BobPanelProps> = ({
             />
           </label>
         </div>
-
-        <button
-          className="btn btn-primary full-width"
-          disabled={!status?.available || buildingModel}
-          onClick={handleBuildAndPlace}
-        >
-          {buildingModel ? "构建 GLB 中..." : "生成 GLB 并放入 3D 视口"}
-        </button>
-
-        {evalRes && (
-          <div className={evalRes.ok ? "bob-diag-box ok" : "bob-diag-box err"}>
-            {evalRes.error ? (
-              <div className="bob-err-text">{evalRes.error}</div>
-            ) : (
-              <>
-                <div className="bob-diag-summary">
-                  <span>耗时 {evalRes.elapsed_ms}ms</span>
-                  <span>{partEntries.length} 个实体</span>
-                </div>
-                {partEntries.map(([name, info]) => (
-                  <div key={name} className="bob-part-line">
-                    <strong>{name}</strong>
-                    <span>
-                      {info.faces} 面 · {info.watertight ? "流形闭合" : "非封闭"} ·{" "}
-                      {(info.bbox_max[0] - info.bbox_min[0]).toFixed(2)}×
-                      {(info.bbox_max[1] - info.bbox_min[1]).toFixed(2)}×
-                      {(info.bbox_max[2] - info.bbox_min[2]).toFixed(2)}m
-                    </span>
-                  </div>
-                ))}
-                {evalRes.warnings.map((w, idx) => (
-                  <div key={idx} className="bob-warn-line">
-                    ⚠ {w}
-                  </div>
-                ))}
-                {evalRes.preview_data_url && (
-                  <div
-                    className="pass-card"
-                    style={{ marginTop: 6 }}
-                    onClick={() =>
-                      onOpenLightbox({
-                        label: `${modelName} · Bob 实体预览`,
-                        dataUrl: evalRes.preview_data_url!,
-                      })
-                    }
-                  >
-                    <img src={evalRes.preview_data_url} alt="Bob 模型预览" />
-                    <span>实体光追预览（点击放大）</span>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
       </section>
 
-      {/* Section 3: Placed Bob Models */}
+      {/* Placed Models */}
       {placedModels.length > 0 && (
         <section className="panel-sec">
-          <h3>已放入场景的 Bob 模型 ({placedModels.length})</h3>
+          <h3>已放入房间 ({placedModels.length})</h3>
           <div className="bob-placed-list">
             {placedModels.map((m) => (
               <div key={m.id} className="bob-placed-card">
@@ -479,16 +231,16 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                   <strong
                     className="bob-placed-name"
                     onClick={() => onFocusCadPoint(m.position_cad[0], m.position_cad[1])}
-                    title="点击定位查看此模型"
+                    title="点击定位查看"
                   >
                     {m.name}
                   </strong>
                   <button
                     className="icon-tiny"
-                    onClick={() => handleRemove(m.id)}
-                    title="从场景中移除"
+                    onClick={() => onRemovePlacedModel(m.id)}
+                    title="移除"
                   >
-                    ×
+                    <IconX size={13} />
                   </button>
                 </div>
                 <div className="bob-coord-grid">
@@ -500,13 +252,16 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                       className="text-input"
                       value={m.position_cad[0]}
                       onChange={(e) =>
-                        updateModelField(m.id, {
-                          position_cad: [
+                        onUpdatePlacedTransform(
+                          m.id,
+                          [
                             parseFloat(e.target.value) || 0,
                             m.position_cad[1],
                             m.position_cad[2],
                           ],
-                        })
+                          m.yaw_deg,
+                          m.scale
+                        )
                       }
                     />
                   </label>
@@ -518,13 +273,16 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                       className="text-input"
                       value={m.position_cad[1]}
                       onChange={(e) =>
-                        updateModelField(m.id, {
-                          position_cad: [
+                        onUpdatePlacedTransform(
+                          m.id,
+                          [
                             m.position_cad[0],
                             parseFloat(e.target.value) || 0,
                             m.position_cad[2],
                           ],
-                        })
+                          m.yaw_deg,
+                          m.scale
+                        )
                       }
                     />
                   </label>
@@ -536,9 +294,12 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                       className="text-input"
                       value={m.yaw_deg}
                       onChange={(e) =>
-                        updateModelField(m.id, {
-                          yaw_deg: parseFloat(e.target.value) || 0,
-                        })
+                        onUpdatePlacedTransform(
+                          m.id,
+                          m.position_cad,
+                          parseFloat(e.target.value) || 0,
+                          m.scale
+                        )
                       }
                     />
                   </label>
@@ -552,9 +313,12 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                       className="text-input"
                       value={m.scale}
                       onChange={(e) =>
-                        updateModelField(m.id, {
-                          scale: Math.max(parseFloat(e.target.value) || 1, 0.1),
-                        })
+                        onUpdatePlacedTransform(
+                          m.id,
+                          m.position_cad,
+                          m.yaw_deg,
+                          Math.max(parseFloat(e.target.value) || 1, 0.1)
+                        )
                       }
                     />
                   </label>
@@ -564,6 +328,95 @@ export const BobPanel: React.FC<BobPanelProps> = ({
           </div>
         </section>
       )}
+
+      {/* Progressive Disclosure: Pro .pipe Parametric Script Editor */}
+      <section className="panel-sec">
+        <button
+          className="collapse-toggle"
+          onClick={() => setShowCodeEditor((v) => !v)}
+          aria-expanded={showCodeEditor}
+        >
+          <span className="collapse-title">
+            <IconCode size={13} />
+            自定义 .pipe 参数脚本
+          </span>
+          {showCodeEditor ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+        </button>
+
+        {showCodeEditor && (
+          <div className="collapse-body">
+            <label className="field-label">摆件名称</label>
+            <input
+              className="text-input"
+              value={activeName}
+              onChange={(e) => setModelName(e.target.value)}
+            />
+
+            <label className="field-label">Bob-Pipe 脚本（Z 向上 · 米）</label>
+            <textarea
+              className="text-input pipe-editor"
+              rows={7}
+              spellCheck={false}
+              value={activeScript}
+              onChange={(e) => setScript(e.target.value)}
+            />
+
+            <button
+              className="btn btn-primary full-width"
+              disabled={!status?.available || buildingId !== null}
+              onClick={() => buildAndDrop(activeScript, activeName, materialPreset, "custom")}
+            >
+              {buildingId === "custom" ? "构建中..." : "运行脚本并放入房间"}
+            </button>
+          </div>
+        )}
+
+        {evalRes && (
+          <div className={evalRes.ok ? "bob-diag-box ok" : "bob-diag-box err"}>
+            {evalRes.error ? (
+              <div className="bob-err-text">{evalRes.error}</div>
+            ) : (
+              <>
+                <div className="bob-diag-summary">
+                  <span>{partEntries.length} 个实体</span>
+                  <span>{evalRes.elapsed_ms} ms</span>
+                </div>
+                {partEntries.map(([name, info]) => (
+                  <div key={name} className="bob-part-line">
+                    <strong>{name}</strong>
+                    <span>
+                      {info.faces} 面 · {info.watertight ? "闭合" : "非封闭"} ·{" "}
+                      {(info.bbox_max[0] - info.bbox_min[0]).toFixed(2)}×
+                      {(info.bbox_max[1] - info.bbox_min[1]).toFixed(2)}×
+                      {(info.bbox_max[2] - info.bbox_min[2]).toFixed(2)}m
+                    </span>
+                  </div>
+                ))}
+                {evalRes.warnings.map((w, idx) => (
+                  <div key={idx} className="bob-warn-line">
+                    {w}
+                  </div>
+                ))}
+                {evalRes.preview_data_url && (
+                  <div
+                    className="pass-card"
+                    style={{ marginTop: 6 }}
+                    onClick={() =>
+                      onOpenLightbox({
+                        label: `${activeName} · 实体预览`,
+                        dataUrl: evalRes.preview_data_url!,
+                      })
+                    }
+                  >
+                    <img src={evalRes.preview_data_url} alt="实体预览" />
+                    <span>点击查看大图</span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
