@@ -161,6 +161,7 @@ export interface CameraLiveState {
 
 export interface BobStatus {
   available: boolean;
+  bundled: boolean;
   binary_path: string | null;
   version: string | null;
   devices: string[];

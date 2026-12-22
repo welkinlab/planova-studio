@@ -71,33 +71,32 @@ planova-studio/
 - **可选（直接导入 `.dwg`）**：`brew install libredwg`（提供 `dwg2dxf`）
 - **可选（启用 Bob 光追与 `.pipe` 建模）**：见下方 Bob 安装章节
 
-### 1. 安装依赖并启动桌面端
+### 1. 安装依赖、准备内置 Bob 并启动开发
 
 ```bash
 # 安装前端依赖
 cd app && pnpm install
 
-# 启动 Tauri 桌面开发模式（自动拉起 Vite 与 Rust 后端）
-pnpm tauri dev
+# 自动准备当前平台的 Bob Sidecar 并启动 Tauri 开发模式
+pnpm tauri:dev
 ```
 
-### 2. 安装 Bob 物理光追引擎（推荐）
-
-#### Apple Silicon macOS（原生 Metal GPU 硬件光追，免 Docker）
-需要 Xcode Command Line Tools、Python 3.9+ 与 Rust：
+### 2. 打包开箱即用的桌面应用（自带 Bob Sidecar，双击即用）
 
 ```bash
-./scripts/install-bob-macos.sh
+cd app
+
+# 仅打包 macOS .app（体积约 13.6 MiB，已内置 1.6 MiB 原生 bob-metal）
+pnpm tauri:build:app
+
+# 打包完整安装包（macOS .app + .dmg / Linux AppImage + deb）
+pnpm tauri:build
 ```
 
-脚本会从 [Bndrwe/bob](https://github.com/Bndrwe/bob) 拉取源码编译原生 `bob-metal` 并安装到 `~/.local/bin/bob`。安装完成后重启或在右侧面板切换到 **Bob 光追** 即可自动识别 Apple Silicon Metal 设备。
-
-#### Linux / Windows 或自定义路径
-从 [Bndrwe/bob Releases](https://github.com/Bndrwe/bob/releases/latest) 获取二进制或运行官方安装脚本后，确保 `bob` 在 `PATH` 中，或通过环境变量指定路径：
-
-```bash
-export PLANOVA_BOB_BIN=/path/to/bob
-```
+打包脚本会自动调用 `scripts/prepare-bob-sidecar.sh` 准备对应目标架构的 `app/src-tauri/binaries/bob-<triple>` 并打入应用包（macOS 位于 `Planova Studio.app/Contents/MacOS/bob`），终端用户双击运行即可直接使用 Bob 物理光追与 `.pipe` 建模，无需额外安装任何依赖或 Docker：
+- **Apple Silicon macOS (`aarch64-apple-darwin`)**：自动编译/复用原生 **Metal GPU 光追版 `bob-metal`**（需要 Xcode Command Line Tools、Python 3.9+ 与 Rust）。
+- **Linux x86_64 (`x86_64-unknown-linux-gnu`)**：自动从 [Bndrwe/bob Releases](https://github.com/Bndrwe/bob/releases/latest) 下载官方静态二进制并校验 `SHA256SUMS`。
+- 如需手动指定外部二进制路径，可设置环境变量 `export PLANOVA_BOB_BIN=/path/to/bob`。
 
 ### 3. 使用 `cad-inspect` 命令行工具诊断 DXF 图纸
 

@@ -9,9 +9,9 @@
    ```bash
    cd app && pnpm install
    ```
-3. （可选，Apple Silicon macOS）编译安装原生 Bob Metal 引擎：
+3. 准备当前平台的 Bob Sidecar 二进制（`tauri-build` 编译与打包所需）：
    ```bash
-   ./scripts/install-bob-macos.sh
+   ./scripts/prepare-bob-sidecar.sh
    ```
 
 ## 本地开发与验证

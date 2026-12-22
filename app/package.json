@@ -7,7 +7,11 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "prepare:bob": "../scripts/prepare-bob-sidecar.sh",
+    "tauri": "tauri",
+    "tauri:dev": "../scripts/prepare-bob-sidecar.sh && tauri dev",
+    "tauri:build": "../scripts/prepare-bob-sidecar.sh && tauri build",
+    "tauri:build:app": "../scripts/prepare-bob-sidecar.sh && tauri build --bundles app"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

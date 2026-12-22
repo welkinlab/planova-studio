@@ -15,7 +15,7 @@ use image_gen::{assemble_interior_prompt, PromptInput};
 use interior_model::{Command, DocumentStore, Transaction};
 use mesh_gen::{build_document_meshes, MeshChunk};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 struct AppState {
     store: Mutex<DocumentStore>,
@@ -131,16 +131,24 @@ pub struct AddOpeningArgs {
     pub height_m: f64,
 }
 
-fn find_workspace_root() -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir() {
-        for ancestor in cwd.ancestors() {
-            if ancestor.join("Cargo.toml").exists() && ancestor.join("crates").exists() {
-                return ancestor.to_path_buf();
-            }
+fn find_dev_workspace_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    for ancestor in cwd.ancestors() {
+        if ancestor.join("Cargo.toml").exists() && ancestor.join("crates").exists() {
+            return Some(ancestor.to_path_buf());
         }
-        return cwd;
     }
-    PathBuf::from(".")
+    None
+}
+
+fn resolve_exports_root(app: &tauri::AppHandle) -> PathBuf {
+    if let Some(dev_root) = find_dev_workspace_root() {
+        return dev_root.join("exports");
+    }
+    if let Ok(app_data) = app.path().app_data_dir() {
+        return app_data.join("exports");
+    }
+    std::env::temp_dir().join("planova-studio").join("exports")
 }
 
 fn build_payload(state: &State<'_, AppState>) -> ScenePayload {
@@ -160,26 +168,27 @@ fn build_payload(state: &State<'_, AppState>) -> ScenePayload {
 
 #[tauri::command]
 fn load_default_dxf(state: State<'_, AppState>) -> Result<ScenePayload, String> {
-    let root = find_workspace_root();
     let mut candidates = Vec::new();
     if let Ok(env_path) = std::env::var("PLANOVA_DEFAULT_DXF") {
         if !env_path.trim().is_empty() {
             candidates.push(PathBuf::from(env_path));
         }
     }
-    candidates.push(root.join("施工图 修改版_导出_t3.dxf"));
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("dxf") {
-                candidates.push(p);
+    if let Some(root) = find_dev_workspace_root() {
+        candidates.push(root.join("施工图 修改版_导出_t3.dxf"));
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("dxf") {
+                    candidates.push(p);
+                }
             }
         }
     }
     let target = candidates
         .into_iter()
         .find(|p| p.exists())
-        .ok_or_else(|| format!("未在 {} 找到默认 .dxf 图纸，请点击左上角导入图纸", root.display()))?;
+        .ok_or_else(|| "请点击左上角「导入 DXF」选择施工图纸".to_string())?;
 
     import_dxf_internal(&target, &state)
 }
@@ -335,10 +344,9 @@ fn validate_safe_pass_filename(filename: &str) -> Result<&str, String> {
 }
 
 #[tauri::command]
-fn save_passes(args: SavePassesArgs) -> Result<SavePassesResult, String> {
+fn save_passes(app: tauri::AppHandle, args: SavePassesArgs) -> Result<SavePassesResult, String> {
     let safe_tag = validate_safe_tag(&args.tag)?;
-    let root = find_workspace_root();
-    let passes_root = root.join("exports").join("passes");
+    let passes_root = resolve_exports_root(&app).join("passes");
     std::fs::create_dir_all(&passes_root).map_err(|e| format!("创建导出根目录失败: {e}"))?;
     let canonical_passes_root = passes_root
         .canonicalize()
@@ -382,8 +390,8 @@ fn save_passes(args: SavePassesArgs) -> Result<SavePassesResult, String> {
 
 #[tauri::command]
 fn bob_status() -> BobStatus {
-    let root = find_workspace_root();
-    detect_bob(Some(&root))
+    let root = find_dev_workspace_root();
+    detect_bob(root.as_deref())
 }
 
 #[tauri::command]
@@ -393,8 +401,8 @@ fn bob_presets() -> Vec<BobPresetTemplate> {
 
 #[tauri::command]
 async fn bob_eval_model(args: BobEvalRequest) -> Result<BobEvalPayload, String> {
-    let root = find_workspace_root();
-    let res = tauri::async_runtime::spawn_blocking(move || eval_bob_script(&args, Some(&root)))
+    let root = find_dev_workspace_root();
+    let res = tauri::async_runtime::spawn_blocking(move || eval_bob_script(&args, root.as_deref()))
         .await
         .map_err(|e| format!("Bob 执行任务异常: {e}"))?
         .map_err(|e| format!("{e:#}"))?;
@@ -417,11 +425,13 @@ async fn bob_eval_model(args: BobEvalRequest) -> Result<BobEvalPayload, String> 
 
 #[tauri::command]
 async fn bob_render_scene(
+    app: tauri::AppHandle,
     args: BobSceneRenderArgs,
     state: State<'_, AppState>,
 ) -> Result<BobSceneRenderPayload, String> {
     let doc = state.store.lock().unwrap().document().clone();
-    let root = find_workspace_root();
+    let root = find_dev_workspace_root();
+    let exports_root = resolve_exports_root(&app);
     let safe_tag = match args.save_tag.as_deref() {
         Some(t) if !t.trim().is_empty() => Some(validate_safe_tag(t)?.to_string()),
         _ => None,
@@ -430,7 +440,7 @@ async fn bob_render_scene(
 
     let res = tauri::async_runtime::spawn_blocking(move || {
         let meshes = build_document_meshes(&doc);
-        render_scene_with_bob(&request, &meshes, Some(&root))
+        render_scene_with_bob(&request, &meshes, root.as_deref())
     })
     .await
     .map_err(|e| format!("Bob 渲染任务异常: {e}"))?
@@ -438,8 +448,7 @@ async fn bob_render_scene(
 
     let mut saved_path = None;
     if let Some(tag) = safe_tag {
-        let root = find_workspace_root();
-        let renders_root = root.join("exports").join("renders");
+        let renders_root = exports_root.join("renders");
         std::fs::create_dir_all(&renders_root)
             .map_err(|e| format!("创建渲染根目录失败: {e}"))?;
         let canonical_root = renders_root

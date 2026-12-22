@@ -53,6 +53,8 @@ impl Drop for TempDirGuard {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BobStatus {
     pub available: bool,
+    #[serde(default)]
+    pub bundled: bool,
     pub binary_path: Option<String>,
     pub version: Option<String>,
     pub devices: Vec<String>,
@@ -223,7 +225,43 @@ pub struct BobSceneRenderResult {
     pub warnings: Vec<String>,
 }
 
-/// 定位本机 Bob 可执行文件
+fn sidecar_binary_filename() -> &'static str {
+    if cfg!(windows) {
+        "bob.exe"
+    } else {
+        "bob"
+    }
+}
+
+fn host_sidecar_filename() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("bob-aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("bob-x86_64-apple-darwin")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("bob-x86_64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("bob-aarch64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("bob-x86_64-pc-windows-msvc.exe")
+    } else {
+        None
+    }
+}
+
+fn is_bundled_bob_path(path: &Path) -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if path.parent() == Some(exe_dir) {
+                return true;
+            }
+        }
+    }
+    path.components()
+        .any(|c| c.as_os_str() == "binaries")
+}
+
+/// 定位本机 Bob 可执行文件（优先级：环境变量 > 打包内置 Sidecar > 开发目录 Sidecar > 系统安装 > PATH）
 pub fn locate_bob(workspace_root: Option<&Path>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     for env_key in ["PLANOVA_BOB_BIN", "BOB_BIN"] {
@@ -234,12 +272,44 @@ pub fn locate_bob(workspace_root: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    if let Some(root) = workspace_root {
-        candidates.push(root.join("bin").join("bob"));
+
+    // 1. Tauri 打包后与主程序同目录的内置 Sidecar（如 Planova Studio.app/Contents/MacOS/bob）
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join(sidecar_binary_filename()));
+            if let Some(triple_name) = host_sidecar_filename() {
+                candidates.push(exe_dir.join(triple_name));
+            }
+        }
     }
+
+    // 2. 开发工作区中的 Sidecar 目录与本地 bin 目录
+    if let Some(root) = workspace_root {
+        if let Some(triple_name) = host_sidecar_filename() {
+            candidates.push(
+                root.join("app")
+                    .join("src-tauri")
+                    .join("binaries")
+                    .join(triple_name),
+            );
+        }
+        candidates.push(root.join("bin").join(sidecar_binary_filename()));
+    }
+
+    // 3. 用户与系统常见安装路径
     if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join(".local").join("bin").join("bob"));
-        candidates.push(PathBuf::from(&home).join(".bob").join("bin").join("bob"));
+        candidates.push(
+            PathBuf::from(&home)
+                .join(".local")
+                .join("bin")
+                .join(sidecar_binary_filename()),
+        );
+        candidates.push(
+            PathBuf::from(&home)
+                .join(".bob")
+                .join("bin")
+                .join(sidecar_binary_filename()),
+        );
     }
     candidates.push(PathBuf::from("/opt/homebrew/bin/bob"));
     candidates.push(PathBuf::from("/usr/local/bin/bob"));
@@ -251,8 +321,8 @@ pub fn locate_bob(workspace_root: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
-    // Fallback to PATH lookup
-    if Command::new("bob")
+    // 4. 回退到 PATH 查找
+    if Command::new(sidecar_binary_filename())
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -260,7 +330,7 @@ pub fn locate_bob(workspace_root: Option<&Path>) -> Option<PathBuf> {
         .map(|s| s.success())
         .unwrap_or(false)
     {
-        return Some(PathBuf::from("bob"));
+        return Some(PathBuf::from(sidecar_binary_filename()));
     }
 
     None
@@ -268,11 +338,12 @@ pub fn locate_bob(workspace_root: Option<&Path>) -> Option<PathBuf> {
 
 /// 检测本机 Bob 安装状态与加速设备（CPU / Apple Silicon Metal）
 pub fn detect_bob(workspace_root: Option<&Path>) -> BobStatus {
-    let install_hint = "运行项目脚本 `./scripts/install-bob-macos.sh` 编译原生 Metal 版 bob，或安装 https://github.com/Bndrwe/bob 后设置环境变量 PLANOVA_BOB_BIN".to_string();
+    let install_hint = "运行 `./scripts/prepare-bob-sidecar.sh` 自动准备内置 Bob 引擎，或安装 https://github.com/Bndrwe/bob 后设置环境变量 PLANOVA_BOB_BIN".to_string();
 
     let Some(bin) = locate_bob(workspace_root) else {
         return BobStatus {
             available: false,
+            bundled: false,
             binary_path: None,
             version: None,
             devices: Vec::new(),
@@ -280,6 +351,8 @@ pub fn detect_bob(workspace_root: Option<&Path>) -> BobStatus {
             install_hint,
         };
     };
+
+    let bundled = is_bundled_bob_path(&bin);
 
     let version = Command::new(&bin)
         .arg("--version")
@@ -312,6 +385,7 @@ pub fn detect_bob(workspace_root: Option<&Path>) -> BobStatus {
 
     BobStatus {
         available: true,
+        bundled,
         binary_path: Some(bin.display().to_string()),
         version,
         devices,

@@ -240,6 +240,7 @@ export const BobPanel: React.FC<BobPanelProps> = ({
               <div className="bob-status-head">
                 <span className="bob-dot ok" />
                 <strong>{status.version ?? "Bob Ready"}</strong>
+                {status.bundled && <span className="bob-badge">内置引擎</span>}
                 {status.supports_gpu && <span className="bob-badge">Metal GPU</span>}
               </div>
               {status.devices.length > 0 && (
