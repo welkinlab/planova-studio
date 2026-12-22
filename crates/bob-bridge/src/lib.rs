@@ -473,6 +473,48 @@ dining_table = _top
 "#
             .to_string(),
         },
+        BobPresetTemplate {
+            id: "lounge_chair".to_string(),
+            name: "中古休闲单椅".to_string(),
+            category: "客厅单椅".to_string(),
+            description: "0.72×0.74×0.78m 实木框架配柔和米白布艺坐垫靠背".to_string(),
+            default_material: "fabric".to_string(),
+            script: r#"# 中古休闲单椅（单位：米，Z 向上）
+_leg = cyl(0.022, 0.40, z0=0, segs=20)
+frame = box(0.66, 0.64, 0.05, z0=0.36) | bevel(vertical, 0.04, segs=6)
+  | add(_leg, at=[(x, y, 0) for x in (-0.28, 0.28) for y in (-0.26, 0.26)])
+  | mat("walnut", roughness=0.42)
+seat = box(0.62, 0.60, 0.13, z0=0.40) | bevel(all, 0.035, segs=4)
+  | mat("fabric", color=(0.90, 0.87, 0.81), roughness=0.92)
+back = box(0.62, 0.12, 0.34, z0=0.48) | move(0, -0.24, 0) | bevel(all, 0.035, segs=4)
+  | mat("fabric", color=(0.90, 0.87, 0.81), roughness=0.92)
+"#
+            .to_string(),
+        },
+        BobPresetTemplate {
+            id: "minimal_desk".to_string(),
+            name: "极简学习书桌".to_string(),
+            category: "书房家具".to_string(),
+            description: "1.40×0.65×0.75m 悬挑桌面带抽屉盒，适配书房或卧室".to_string(),
+            default_material: "wood".to_string(),
+            script: r#"# 极简学习书桌（单位：米，Z 向上）
+w = 1.40
+d = 0.65
+h = 0.75
+
+_top = box(w, d, 0.036, z0=h - 0.036) | bevel(vertical, 0.03, segs=6) | bevel(top_rim, 0.005, segs=3)
+_drawer = box(0.42, d - 0.08, 0.12, z0=h - 0.15) | move(w * 0.28, 0, 0)
+_leg_l = box(0.045, d - 0.10, h - 0.03, z0=0) | move(-w * 0.45, 0, 0)
+_leg_r = box(0.045, d - 0.10, h - 0.03, z0=0) | move(w * 0.45, 0, 0)
+
+study_desk = _top
+  | add(_drawer)
+  | add(_leg_l)
+  | add(_leg_r)
+  | mat("wood", color=(0.79, 0.67, 0.52), plank=0.14, roughness=0.45)
+"#
+            .to_string(),
+        },
     ]
 }
 

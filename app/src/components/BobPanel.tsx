@@ -1,14 +1,28 @@
 import React, { useState } from "react";
 import { invokeBackend } from "../api/backend";
 import type { BobEvalPayload, BobPlacedModel, BobPresetTemplate, BobStatus } from "../types";
-import { IconChevronDown, IconChevronRight, IconCode, IconCube, IconX } from "./Icons";
+import {
+  FurnitureThumb,
+  IconChevronDown,
+  IconChevronRight,
+  IconCode,
+  IconRotateCw,
+  IconX,
+} from "./Icons";
 
 interface BobPanelProps {
   status: BobStatus | null;
   presets: BobPresetTemplate[];
   placedModels: BobPlacedModel[];
+  selectedModelId: string | null;
   useGpu: boolean;
-  onPlaceGlbModel: (model: BobPlacedModel, glbBytes: ArrayBuffer | null) => Promise<void>;
+  getDropPointCad: () => [number, number];
+  onSelectModel: (id: string | null) => void;
+  onPlaceGlbModel: (
+    model: BobPlacedModel,
+    glbBytes: ArrayBuffer | null,
+    presetId?: string
+  ) => Promise<void>;
   onUpdatePlacedTransform: (
     id: string,
     posCad: [number, number, number],
@@ -35,7 +49,10 @@ export const BobPanel: React.FC<BobPanelProps> = ({
   status,
   presets,
   placedModels,
+  selectedModelId,
   useGpu,
+  getDropPointCad,
+  onSelectModel,
   onPlaceGlbModel,
   onUpdatePlacedTransform,
   onRemovePlacedModel,
@@ -51,10 +68,6 @@ export const BobPanel: React.FC<BobPanelProps> = ({
   const [script, setScript] = useState<string>(presets[0]?.script ?? "");
   const [showCodeEditor, setShowCodeEditor] = useState<boolean>(false);
 
-  const [posX, setPosX] = useState<number>(0);
-  const [posY, setPosY] = useState<number>(0);
-  const [posZ, setPosZ] = useState<number>(0);
-  const [yawDeg, setYawDeg] = useState<number>(0);
   const [buildingId, setBuildingId] = useState<string | null>(null);
   const [evalRes, setEvalRes] = useState<BobEvalPayload | null>(null);
 
@@ -73,11 +86,12 @@ export const BobPanel: React.FC<BobPanelProps> = ({
     targetScript: string,
     targetName: string,
     targetMat: string,
-    busyKey: string
+    busyKey: string,
+    presetId?: string
   ) => {
     if (!targetScript.trim()) return;
     setBuildingId(busyKey);
-    onStatusMsg(`正在生成「${targetName}」3D 模型...`);
+    onStatusMsg(`正在放入「${targetName}」...`);
     try {
       const res = await invokeBackend<BobEvalPayload>("bob_eval_model", {
         args: {
@@ -95,20 +109,21 @@ export const BobPanel: React.FC<BobPanelProps> = ({
         onStatusMsg(`生成失败: ${res.error ?? "脚本错误"}`);
         return;
       }
+      const [dropX, dropY] = getDropPointCad();
       const id = `bob-${Date.now().toString(36)}`;
       const placed: BobPlacedModel = {
         id,
         name: targetName.trim() || "自定义摆件",
         script: targetScript,
-        position_cad: [posX, posY, posZ],
-        yaw_deg: yawDeg,
+        position_cad: [dropX, dropY, 0],
+        yaw_deg: 0,
         scale: 1.0,
         material_preset: targetMat,
         preview_data_url: res.preview_data_url,
       };
       const buf = res.glb_base64 ? base64ToArrayBuffer(res.glb_base64) : null;
-      await onPlaceGlbModel(placed, buf);
-      onStatusMsg(`已放入「${placed.name}」（${res.elapsed_ms}ms）`);
+      await onPlaceGlbModel(placed, buf, presetId);
+      onStatusMsg(`已放入「${placed.name}」· 鼠标直接拖动即可摆放`);
     } catch (e) {
       onStatusMsg(`生成失败: ${String(e)}`);
     } finally {
@@ -120,10 +135,10 @@ export const BobPanel: React.FC<BobPanelProps> = ({
 
   return (
     <div className="panel-scroll">
-      {/* Compact Engine Indicator */}
+      {/* Visual Furniture Cards — click to drop right into the room */}
       <section className="panel-sec">
         <div className="sec-head-row">
-          <h3>家具摆件库</h3>
+          <h3>家具摆件</h3>
           {status?.available && (
             <span className="engine-pill ok">
               <i className="dot" />
@@ -139,7 +154,6 @@ export const BobPanel: React.FC<BobPanelProps> = ({
           </div>
         )}
 
-        {/* Visual Preset Cards — 1 click to select, quick button to drop directly */}
         <div className="preset-card-grid">
           {presets.map((p) => {
             const isSelected = (selectedPresetId || presets[0]?.id) === p.id;
@@ -149,20 +163,20 @@ export const BobPanel: React.FC<BobPanelProps> = ({
                 key={p.id}
                 className={isSelected ? "preset-card active" : "preset-card"}
                 onClick={() => handleSelectPreset(p)}
+                title={p.description}
               >
-                <div className="preset-card-top">
-                  <span className="preset-cat">{p.category}</span>
-                  <IconCube size={14} className="preset-icon" />
+                <div className="preset-thumb-box">
+                  <FurnitureThumb presetId={p.id} />
                 </div>
                 <strong className="preset-name">{p.name}</strong>
-                <p className="preset-desc">{p.description}</p>
+                <span className="preset-cat">{p.category}</span>
                 <button
                   className="btn-card-action"
                   disabled={!status?.available || buildingId !== null}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleSelectPreset(p);
-                    buildAndDrop(p.script, p.name, p.default_material, p.id);
+                    buildAndDrop(p.script, p.name, p.default_material, p.id, p.id);
                   }}
                 >
                   {isBusy ? "生成中..." : "+ 放入房间"}
@@ -173,158 +187,145 @@ export const BobPanel: React.FC<BobPanelProps> = ({
         </div>
       </section>
 
-      {/* Placement Position */}
-      <section className="panel-sec">
-        <h3>放置坐标</h3>
-        <div className="bob-coord-grid">
-          <label>
-            <span>X (米)</span>
-            <input
-              type="number"
-              step={0.2}
-              className="text-input"
-              value={posX}
-              onChange={(e) => setPosX(parseFloat(e.target.value) || 0)}
-            />
-          </label>
-          <label>
-            <span>Y (米)</span>
-            <input
-              type="number"
-              step={0.2}
-              className="text-input"
-              value={posY}
-              onChange={(e) => setPosY(parseFloat(e.target.value) || 0)}
-            />
-          </label>
-          <label>
-            <span>离地 Z</span>
-            <input
-              type="number"
-              step={0.05}
-              className="text-input"
-              value={posZ}
-              onChange={(e) => setPosZ(parseFloat(e.target.value) || 0)}
-            />
-          </label>
-          <label>
-            <span>旋转°</span>
-            <input
-              type="number"
-              step={15}
-              className="text-input"
-              value={yawDeg}
-              onChange={(e) => setYawDeg(parseFloat(e.target.value) || 0)}
-            />
-          </label>
-        </div>
-      </section>
-
-      {/* Placed Models */}
+      {/* Placed Models with direct selection + precision numeric controls */}
       {placedModels.length > 0 && (
         <section className="panel-sec">
-          <h3>已放入房间 ({placedModels.length})</h3>
+          <div className="sec-head-row">
+            <h3>已放入房间 ({placedModels.length})</h3>
+            <span className="sec-meta">可在 3D 拖动</span>
+          </div>
           <div className="bob-placed-list">
-            {placedModels.map((m) => (
-              <div key={m.id} className="bob-placed-card">
-                <div className="bob-placed-head">
-                  <strong
-                    className="bob-placed-name"
-                    onClick={() => onFocusCadPoint(m.position_cad[0], m.position_cad[1])}
-                    title="点击定位查看"
-                  >
-                    {m.name}
-                  </strong>
-                  <button
-                    className="icon-tiny"
-                    onClick={() => onRemovePlacedModel(m.id)}
-                    title="移除"
-                  >
-                    <IconX size={13} />
-                  </button>
-                </div>
-                <div className="bob-coord-grid">
-                  <label>
-                    <span>X</span>
-                    <input
-                      type="number"
-                      step={0.1}
-                      className="text-input"
-                      value={m.position_cad[0]}
-                      onChange={(e) =>
-                        onUpdatePlacedTransform(
-                          m.id,
-                          [
+            {placedModels.map((m) => {
+              const isSelected = m.id === selectedModelId;
+              return (
+                <div
+                  key={m.id}
+                  className={isSelected ? "bob-placed-card selected" : "bob-placed-card"}
+                  onClick={() => onSelectModel(m.id)}
+                >
+                  <div className="bob-placed-head">
+                    <strong
+                      className="bob-placed-name"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectModel(m.id);
+                        onFocusCadPoint(m.position_cad[0], m.position_cad[1]);
+                      }}
+                      title="点击聚焦查看"
+                    >
+                      {m.name}
+                    </strong>
+                    <div className="bob-placed-actions">
+                      <button
+                        className="icon-tiny"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdatePlacedTransform(
+                            m.id,
+                            m.position_cad,
+                            (m.yaw_deg + 45) % 360,
+                            m.scale
+                          );
+                        }}
+                        title="旋转 45° (R)"
+                      >
+                        <IconRotateCw size={12} />
+                      </button>
+                      <button
+                        className="icon-tiny"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemovePlacedModel(m.id);
+                        }}
+                        title="移除 (Delete)"
+                      >
+                        <IconX size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bob-coord-grid">
+                    <label>
+                      <span>X</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        className="text-input"
+                        value={Number(m.position_cad[0].toFixed(2))}
+                        onChange={(e) =>
+                          onUpdatePlacedTransform(
+                            m.id,
+                            [
+                              parseFloat(e.target.value) || 0,
+                              m.position_cad[1],
+                              m.position_cad[2],
+                            ],
+                            m.yaw_deg,
+                            m.scale
+                          )
+                        }
+                      />
+                    </label>
+                    <label>
+                      <span>Y</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        className="text-input"
+                        value={Number(m.position_cad[1].toFixed(2))}
+                        onChange={(e) =>
+                          onUpdatePlacedTransform(
+                            m.id,
+                            [
+                              m.position_cad[0],
+                              parseFloat(e.target.value) || 0,
+                              m.position_cad[2],
+                            ],
+                            m.yaw_deg,
+                            m.scale
+                          )
+                        }
+                      />
+                    </label>
+                    <label>
+                      <span>旋转°</span>
+                      <input
+                        type="number"
+                        step={15}
+                        className="text-input"
+                        value={Math.round(m.yaw_deg)}
+                        onChange={(e) =>
+                          onUpdatePlacedTransform(
+                            m.id,
+                            m.position_cad,
                             parseFloat(e.target.value) || 0,
-                            m.position_cad[1],
-                            m.position_cad[2],
-                          ],
-                          m.yaw_deg,
-                          m.scale
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    <span>Y</span>
-                    <input
-                      type="number"
-                      step={0.1}
-                      className="text-input"
-                      value={m.position_cad[1]}
-                      onChange={(e) =>
-                        onUpdatePlacedTransform(
-                          m.id,
-                          [
-                            m.position_cad[0],
-                            parseFloat(e.target.value) || 0,
-                            m.position_cad[2],
-                          ],
-                          m.yaw_deg,
-                          m.scale
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    <span>旋转°</span>
-                    <input
-                      type="number"
-                      step={15}
-                      className="text-input"
-                      value={m.yaw_deg}
-                      onChange={(e) =>
-                        onUpdatePlacedTransform(
-                          m.id,
-                          m.position_cad,
-                          parseFloat(e.target.value) || 0,
-                          m.scale
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    <span>缩放</span>
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0.1}
-                      max={5}
-                      className="text-input"
-                      value={m.scale}
-                      onChange={(e) =>
-                        onUpdatePlacedTransform(
-                          m.id,
-                          m.position_cad,
-                          m.yaw_deg,
-                          Math.max(parseFloat(e.target.value) || 1, 0.1)
-                        )
-                      }
-                    />
-                  </label>
+                            m.scale
+                          )
+                        }
+                      />
+                    </label>
+                    <label>
+                      <span>缩放</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0.1}
+                        max={5}
+                        className="text-input"
+                        value={Number(m.scale.toFixed(2))}
+                        onChange={(e) =>
+                          onUpdatePlacedTransform(
+                            m.id,
+                            m.position_cad,
+                            m.yaw_deg,
+                            Math.max(parseFloat(e.target.value) || 1, 0.1)
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -338,7 +339,7 @@ export const BobPanel: React.FC<BobPanelProps> = ({
         >
           <span className="collapse-title">
             <IconCode size={13} />
-            自定义 .pipe 参数脚本
+            自定义 .pipe 参数建模
           </span>
           {showCodeEditor ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
         </button>

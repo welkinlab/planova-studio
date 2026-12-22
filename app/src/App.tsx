@@ -1,33 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { invokeBackend, pickDxfFile } from "./api/backend";
+import { invokeBackend, isTauriRuntime, pickDxfFile } from "./api/backend";
 import {
   InteriorViewport,
   type ActiveTool,
+  type MeasureReadout,
   type ViewportOptions,
 } from "./viewport/InteriorViewport";
 import { Minimap } from "./components/Minimap";
 import { LegendGallery } from "./components/LegendGallery";
 import { BobPanel } from "./components/BobPanel";
-import { BOB_QUALITIES, RenderPanel } from "./components/RenderPanel";
+import {
+  BOB_QUALITIES,
+  BOB_STYLES,
+  RenderPanel,
+  type RenderHistoryItem,
+} from "./components/RenderPanel";
 import { CommandPalette, type CommandItem } from "./components/CommandPalette";
 import {
   IconCamera,
   IconChevronDown,
   IconChevronRight,
+  IconCopy,
   IconCube,
   IconDoor,
+  IconDownload,
   IconFolderOpen,
   IconFrame,
   IconGrid,
   IconHome,
+  IconMaximize,
   IconPanelLeft,
   IconPanelRight,
   IconPlan,
   IconPointer,
   IconRedo,
+  IconRotateCw,
+  IconRuler,
   IconSearch,
   IconSparkles,
   IconSun,
+  IconTarget,
   IconTrash,
   IconUndo,
   IconWalk,
@@ -96,11 +108,20 @@ const FURNITURE_KIND_ZH: Record<string, string> = {
   generic_box: "家具构件",
 };
 
+const PRESET_PLACEHOLDER_SPEC: Record<string, { size: [number, number, number]; color: number }> = {
+  walnut_coffee_table: { size: [1.2, 0.65, 0.42], color: 0x8b6240 },
+  wabi_side_table: { size: [0.48, 0.48, 0.52], color: 0xd8d2c7 },
+  brass_floor_lamp: { size: [0.36, 0.36, 1.62], color: 0xd4a44a },
+  oak_dining_table: { size: [1.6, 0.85, 0.75], color: 0xb99265 },
+  lounge_chair: { size: [0.72, 0.74, 0.78], color: 0xc9c2b4 },
+  minimal_desk: { size: [1.4, 0.65, 0.75], color: 0xbfa07a },
+};
+
 const TOOL_DEFAULTS: Record<string, { sill: number; height: number; hint: string }> = {
   draw_wall: {
     sill: 0,
     height: 2.85,
-    hint: "点击起点与终点绘制墙体 · 自动吸附端点 · Esc 退出",
+    hint: "点击起点与终点画墙 · 自动对齐端点 · Esc 退出",
   },
   draw_door: {
     sill: 0.0,
@@ -115,24 +136,31 @@ const TOOL_DEFAULTS: Record<string, { sill: number; height: number; hint: string
   draw_sliding: {
     sill: 0.02,
     height: 2.35,
-    hint: "沿墙点击推拉门左右两端 · Esc 退出",
+    hint: "沿墙点击推拉门两端 · Esc 退出",
+  },
+  measure: {
+    sill: 0,
+    height: 0,
+    hint: "点击任意两点测量净距 · 右键或 Esc 清除",
   },
   delete: {
     sill: 0,
     height: 0,
-    hint: "点击任意墙体或门窗删除 · ⌘Z 撤销 · Esc 退出",
+    hint: "点击墙体、门窗或摆件即可删除 · ⌘Z 撤销",
   },
 };
 
 export const App: React.FC = () => {
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const vpRef = useRef<InteriorViewport | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [sceneData, setSceneData] = useState<ScenePayload | null>(null);
   const [startupDone, setStartupDone] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [toastMsg, setToastMsg] = useState<string>("");
   const [toolHint, setToolHint] = useState<string | null>(null);
   const [camLive, setCamLive] = useState<CameraLiveState | null>(null);
+  const [measureReadout, setMeasureReadout] = useState<MeasureReadout | null>(null);
 
   // Panels & overlays
   const [viewMode, setViewMode] = useState<WorkspaceView>("3d");
@@ -154,7 +182,9 @@ export const App: React.FC = () => {
   const [bobStatus, setBobStatus] = useState<BobStatus | null>(null);
   const [bobPresets, setBobPresets] = useState<BobPresetTemplate[]>([]);
   const [placedModels, setPlacedModels] = useState<BobPlacedModel[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [useGpu, setUseGpu] = useState<boolean>(true);
+  const bobGlbCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
 
   // Unified Render state (Local Bob + AI 4-pass)
   const [renderMode, setRenderMode] = useState<"bob" | "ai">("bob");
@@ -162,6 +192,7 @@ export const App: React.FC = () => {
   const [bobQuality, setBobQuality] = useState<string>("fast");
   const [renderingBob, setRenderingBob] = useState<boolean>(false);
   const [bobRender, setBobRender] = useState<BobSceneRenderPayload | null>(null);
+  const [renderHistory, setRenderHistory] = useState<RenderHistoryItem[]>([]);
 
   const [roomName, setRoomName] = useState("客厅");
   const [stylePreset, setStylePreset] = useState(STYLE_PRESETS[0]);
@@ -198,6 +229,23 @@ export const App: React.FC = () => {
 
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const sceneDataRef = useRef(sceneData);
+  sceneDataRef.current = sceneData;
+  const selectedModelIdRef = useRef(selectedModelId);
+  selectedModelIdRef.current = selectedModelId;
+  const placedModelsRef = useRef(placedModels);
+  placedModelsRef.current = placedModels;
+
+  const notify = (msg: string, sticky = false) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    if (!sticky && msg) {
+      toastTimerRef.current = window.setTimeout(() => setToastMsg(""), 3600);
+    }
+  };
 
   const applyPayload = (payload: ScenePayload, reloadUnderlay = false) => {
     setSceneData(payload);
@@ -220,6 +268,64 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const handleRemovePlacedModel = (id: string) => {
+    vpRef.current?.removeBobModel(id);
+    bobGlbCacheRef.current.delete(id);
+    setPlacedModels((prev) => prev.filter((m) => m.id !== id));
+    setSelectedModelId((cur) => (cur === id ? null : cur));
+    notify("已移除摆件");
+  };
+
+  const handleUpdatePlacedTransform = (
+    id: string,
+    posCad: [number, number, number],
+    yawDeg: number,
+    scale: number
+  ) => {
+    vpRef.current?.updateBobModelTransform(id, posCad, yawDeg, scale);
+    setPlacedModels((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, position_cad: posCad, yaw_deg: yawDeg, scale } : m))
+    );
+  };
+
+  const handleDuplicatePlacedModel = async (source: BobPlacedModel) => {
+    const newId = `bob-${Date.now().toString(36)}`;
+    const copyPos: [number, number, number] = [
+      Number((source.position_cad[0] + 0.45).toFixed(2)),
+      Number((source.position_cad[1] + 0.45).toFixed(2)),
+      source.position_cad[2],
+    ];
+    const cloned: BobPlacedModel = {
+      ...source,
+      id: newId,
+      position_cad: copyPos,
+    };
+    const cachedGlb = bobGlbCacheRef.current.get(source.id);
+    if (cachedGlb) {
+      const dupBuf = cachedGlb.slice(0);
+      bobGlbCacheRef.current.set(newId, dupBuf);
+      await vpRef.current?.upsertBobGlbModel(
+        newId,
+        dupBuf.slice(0),
+        cloned.position_cad,
+        cloned.yaw_deg,
+        cloned.scale
+      );
+    } else {
+      vpRef.current?.upsertBobPlaceholderModel(
+        newId,
+        [1.1, 0.65, 0.45],
+        0x9c7853,
+        cloned.position_cad,
+        cloned.yaw_deg,
+        cloned.scale
+      );
+    }
+    setPlacedModels((prev) => [cloned, ...prev]);
+    setSelectedModelId(newId);
+    notify(`已复制「${source.name}」`);
+  };
+
   useEffect(() => {
     if (!viewportHostRef.current) return;
     let lastUiSync = 0;
@@ -233,6 +339,18 @@ export const App: React.FC = () => {
         }
       },
       onToolHint: (hint) => setToolHint(hint),
+      onMeasureUpdate: (readout) => setMeasureReadout(readout),
+      onSelectBobModel: (id) => {
+        setSelectedModelId(id);
+        if (id) {
+          setRightTab("bob");
+        }
+      },
+      onDragBobModel: (id, posCad) => {
+        setPlacedModels((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, position_cad: posCad } : m))
+        );
+      },
       onDrawWall: async (start, end) => {
         try {
           const payload = await invokeBackend<ScenePayload>("add_wall", {
@@ -245,9 +363,9 @@ export const App: React.FC = () => {
             },
           });
           applyPayload(payload);
-          setStatusMsg(`已添加墙体（共 ${payload.document.walls.length} 段）`);
+          notify(`已添加墙体（共 ${payload.document.walls.length} 段）`);
         } catch (e) {
-          setStatusMsg(`添加墙体失败: ${String(e)}`);
+          notify(`添加墙体失败: ${String(e)}`);
         }
       },
       onDrawOpening: async (kind, start, end) => {
@@ -264,18 +382,22 @@ export const App: React.FC = () => {
             },
           });
           applyPayload(payload);
-          setStatusMsg(`已添加门窗（共 ${payload.document.openings.length} 个）`);
+          notify(`已添加门窗（共 ${payload.document.openings.length} 个）`);
         } catch (e) {
-          setStatusMsg(`添加门窗失败: ${String(e)}`);
+          notify(`添加门窗失败: ${String(e)}`);
         }
       },
       onDeleteElement: async (elementId) => {
+        if (elementId.startsWith("bob-")) {
+          handleRemovePlacedModel(elementId);
+          return;
+        }
         try {
           const payload = await invokeBackend<ScenePayload>("delete_element", { elementId });
           applyPayload(payload);
-          setStatusMsg(`已删除 ${elementId}`);
+          notify(`已删除 ${elementId}`);
         } catch (e) {
-          setStatusMsg(`删除失败: ${String(e)}`);
+          notify(`删除失败: ${String(e)}`);
         }
       },
     });
@@ -291,12 +413,9 @@ export const App: React.FC = () => {
           vp.loadCadUnderlay(payload.cad_underlay);
         }
         vp.resetBirdEyeView();
-        setStatusMsg(
-          `${payload.document.walls.length} 墙体 · ${payload.document.openings.length} 门窗 · ${payload.document.furniture.length} 家具`
-        );
       })
       .catch(() => {
-        if (!cancelled) setStatusMsg("");
+        // Stay cleanly on empty stage without error noise
       })
       .finally(() => {
         if (!cancelled) setStartupDone(true);
@@ -316,28 +435,57 @@ export const App: React.FC = () => {
           const payload = await invokeBackend<ScenePayload>(cmd);
           if (payload) {
             applyPayload(payload);
-            setStatusMsg(e.shiftKey ? "已重做" : "已撤销");
+            notify(e.shiftKey ? "已重做" : "已撤销");
           }
         } catch {
           // ignore
         }
         return;
       }
+      if (e.key === "Tab" && sceneDataRef.current) {
+        e.preventDefault();
+        setLeftOpen((l) => {
+          const next = !l;
+          setRightOpen(next);
+          return next;
+        });
+        return;
+      }
       const k = e.key.toLowerCase();
       if (e.key === "Escape") {
         setLightboxImage(null);
         setCmdOpen(false);
+        setSelectedModelId(null);
+        vpRef.current?.selectBobModel(null);
         patchOpts({ activeTool: "navigate" });
         setToolHint(null);
+      } else if ((e.key === "Backspace" || e.key === "Delete") && selectedModelIdRef.current) {
+        e.preventDefault();
+        handleRemovePlacedModel(selectedModelIdRef.current);
+      } else if (k === "r" && selectedModelIdRef.current) {
+        e.preventDefault();
+        const cur = placedModelsRef.current.find((m) => m.id === selectedModelIdRef.current);
+        if (cur) {
+          const delta = e.shiftKey ? -45 : 45;
+          handleUpdatePlacedTransform(
+            cur.id,
+            cur.position_cad,
+            (cur.yaw_deg + delta + 360) % 360,
+            cur.scale
+          );
+        }
+      } else if (k === "f" && sceneDataRef.current) {
+        jumpCameraPreset("birdeye");
       } else if (k === "v") {
-        patchOpts({ activeTool: "navigate" });
-        setToolHint(null);
+        selectTool("navigate");
       } else if (k === "w" && optsRef.current.cameraMode !== "walk") {
         selectTool("draw_wall");
       } else if (k === "n" && optsRef.current.cameraMode !== "walk") {
         selectTool("draw_window");
       } else if (k === "d" && optsRef.current.cameraMode !== "walk") {
         selectTool("draw_door");
+      } else if (k === "m" && optsRef.current.cameraMode !== "walk") {
+        selectTool("measure");
       } else if (k === "x" && optsRef.current.cameraMode !== "walk") {
         selectTool("delete");
       } else if (e.key === "[") {
@@ -384,6 +532,7 @@ export const App: React.FC = () => {
         vpRef.current?.resetBirdEyeView();
         setActiveCamPreset("birdeye");
         patchOpts({ cameraMode: "orbit", showCeiling: false, activeTool: "navigate" });
+        setToolHint(null);
       }
     }
   };
@@ -397,8 +546,15 @@ export const App: React.FC = () => {
     } else if (preset === "birdeye") {
       vpRef.current?.resetBirdEyeView();
       patchOpts({ cameraMode: "orbit", showCeiling: false, activeTool: "navigate" });
+      setToolHint(null);
     } else if (preset === "living") {
-      vpRef.current?.teleportToCadPoint(0.2, -2.1, 1.8, -0.6, 20);
+      const furn = sceneDataRef.current?.document.furniture ?? [];
+      const sofa = furn.find((f) => f.kind === "sofa" || f.kind === "l_shaped_sofa");
+      const table = furn.find((f) => f.kind === "coffee_table");
+      const target = table?.center ?? sofa?.center ?? { x: 1.5, y: -1.0 };
+      const camX = target.x - 1.6;
+      const camY = target.y - 1.8;
+      vpRef.current?.teleportToCadPoint(camX, camY, target.x, target.y, 20);
       setRoomName("客厅");
       patchOpts({
         cameraMode: "walk",
@@ -407,8 +563,14 @@ export const App: React.FC = () => {
         activeTool: "navigate",
         showCadUnderlay: false,
       });
+      setToolHint(null);
     } else if (preset === "bedroom") {
-      vpRef.current?.teleportToCadPoint(-1.4, -0.2, -3.2, -1.2, 20);
+      const furn = sceneDataRef.current?.document.furniture ?? [];
+      const bed = furn.find((f) => f.kind === "bed_double" || f.kind === "bed_single");
+      const target = bed?.center ?? { x: -2.8, y: -1.0 };
+      const camX = target.x + 1.8;
+      const camY = target.y + 1.2;
+      vpRef.current?.teleportToCadPoint(camX, camY, target.x, target.y, 20);
       setRoomName("主卧");
       patchOpts({
         cameraMode: "walk",
@@ -417,52 +579,70 @@ export const App: React.FC = () => {
         activeTool: "navigate",
         showCadUnderlay: false,
       });
+      setToolHint(null);
     } else {
       patchOpts({
         cameraMode: "walk",
         showCeiling: true,
         activeTool: "navigate",
       });
+      setToolHint(null);
     }
   };
 
   const selectTool = (tool: ActiveTool) => {
-    setViewMode(tool === "navigate" ? "3d" : "plan");
+    const isPlanDrawing =
+      tool === "draw_wall" ||
+      tool === "draw_door" ||
+      tool === "draw_window" ||
+      tool === "draw_sliding";
+    setViewMode(isPlanDrawing ? "plan" : "3d");
     const def = TOOL_DEFAULTS[tool];
     const patch: Partial<ViewportOptions> = { activeTool: tool };
-    if (tool !== "navigate") {
+    if (isPlanDrawing) {
+      vpRef.current?.setTopDownPlanView();
+      setActiveCamPreset("plan");
+      patch.cameraMode = "orbit";
       patch.showCadUnderlay = true;
       patch.showCeiling = false;
-      if (optsRef.current.cameraMode === "walk") {
-        vpRef.current?.setTopDownPlanView();
-        setActiveCamPreset("plan");
-        patch.cameraMode = "orbit";
-      }
       if (def && (tool === "draw_door" || tool === "draw_window" || tool === "draw_sliding")) {
         patch.drawOpeningSillM = def.sill;
         patch.drawOpeningHeightM = def.height;
       }
+    } else if (tool === "measure" && optsRef.current.cameraMode === "walk") {
+      vpRef.current?.resetBirdEyeView();
+      setActiveCamPreset("birdeye");
+      patch.cameraMode = "orbit";
     }
-    // Apply options first so cancelActiveStroke() does not clear the newly selected tool hint
     patchOpts(patch);
     setToolHint(tool !== "navigate" ? def?.hint ?? null : null);
+  };
+
+  const applyVisualPreset = (mode: "white" | "xray" | "structure") => {
+    if (mode === "white") {
+      patchOpts({ xrayWalls: false, showStructureColor: false });
+    } else if (mode === "xray") {
+      patchOpts({ xrayWalls: true, showCadUnderlay: true, showStructureColor: false });
+    } else {
+      patchOpts({ showStructureColor: true, xrayWalls: false });
+    }
   };
 
   const handleOpenDxf = async () => {
     try {
       const selected = await pickDxfFile();
       if (!selected) return;
-      setStatusMsg("正在解析图纸...");
+      notify("正在解析图纸...", true);
       const payload = await invokeBackend<ScenePayload>("import_dxf", { path: selected });
       applyPayload(payload, true);
       vpRef.current?.resetBirdEyeView();
       setViewMode("3d");
       setActiveCamPreset("birdeye");
-      setStatusMsg(
-        `${payload.document.walls.length} 墙体 · ${payload.document.openings.length} 门窗 · ${payload.document.furniture.length} 家具`
-      );
+      setLeftOpen(true);
+      setRightOpen(true);
+      notify(`已载入 ${payload.document.meta.name}`);
     } catch (e) {
-      setStatusMsg(String(e));
+      notify(String(e));
     }
   };
 
@@ -473,11 +653,11 @@ export const App: React.FC = () => {
       vpRef.current?.resetBirdEyeView();
       setViewMode("3d");
       setActiveCamPreset("birdeye");
-      setStatusMsg(
-        `${payload.document.walls.length} 墙体 · ${payload.document.openings.length} 门窗 · ${payload.document.furniture.length} 家具`
-      );
+      setLeftOpen(true);
+      setRightOpen(true);
+      notify("已加载现代一室一厅样板房");
     } catch (e) {
-      setStatusMsg(`加载示例户型失败: ${String(e)}`);
+      notify(`加载示例户型失败: ${String(e)}`);
     }
   };
 
@@ -487,7 +667,7 @@ export const App: React.FC = () => {
       applyPayload(payload);
       patchOpts({ ceilingHeightM: heightM });
     } catch (e) {
-      setStatusMsg(String(e));
+      notify(String(e));
     }
   };
 
@@ -496,7 +676,7 @@ export const App: React.FC = () => {
       const payload = await invokeBackend<ScenePayload>("undo_edit");
       if (payload) {
         applyPayload(payload);
-        setStatusMsg("已撤销");
+        notify("已撤销");
       }
     } catch {
       // ignore
@@ -508,7 +688,7 @@ export const App: React.FC = () => {
       const payload = await invokeBackend<ScenePayload>("redo_edit");
       if (payload) {
         applyPayload(payload);
-        setStatusMsg("已重做");
+        notify("已重做");
       }
     } catch {
       // ignore
@@ -527,7 +707,7 @@ export const App: React.FC = () => {
         showCadUnderlay: true,
         activeTool: "navigate",
       });
-      setStatusMsg(`定位至 ${legend.suggested_label}（共 ${legend.count} 处）`);
+      notify(`定位至 ${legend.suggested_label}（共 ${legend.count} 处）`);
     }
   };
 
@@ -540,7 +720,7 @@ export const App: React.FC = () => {
     setRightTab("render");
     setRenderMode("bob");
     setRenderingBob(true);
-    setStatusMsg("正在本地光追渲染...");
+    notify("正在本地光追渲染...", true);
     try {
       const saveTag = `bob-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
       const res = await invokeBackend<BobSceneRenderPayload>("bob_render_scene", {
@@ -573,11 +753,17 @@ export const App: React.FC = () => {
         },
       });
       setBobRender(res);
-      setStatusMsg(
+      if (res.image_data_url) {
+        const styleLabel = BOB_STYLES.find((s) => s.id === bobStyle)?.label ?? "光追";
+        setRenderHistory((prev) =>
+          [{ id: `${Date.now()}`, label: `${styleLabel} · ${res.elapsed_ms}ms`, payload: res }, ...prev].slice(0, 8)
+        );
+      }
+      notify(
         res.elapsed_ms > 0 ? `光追出图完成（${res.elapsed_ms}ms）` : res.render_stats ?? "渲染就绪"
       );
     } catch (e) {
-      setStatusMsg(`光追失败: ${String(e)}`);
+      notify(`光追失败: ${String(e)}`);
     } finally {
       setRenderingBob(false);
     }
@@ -614,9 +800,9 @@ export const App: React.FC = () => {
         },
       });
       setSavedDir(saved.output_dir);
-      setStatusMsg("已导出 4 通道参照图与 Prompt");
+      notify("已导出 4 通道参照图与 Prompt");
     } catch (e) {
-      setStatusMsg(`导出失败: ${String(e)}`);
+      notify(`导出失败: ${String(e)}`);
     } finally {
       setExportingPasses(false);
     }
@@ -649,32 +835,53 @@ export const App: React.FC = () => {
   const commandItems = useMemo<CommandItem[]>(
     () => [
       { id: "open-dxf", group: "文件", label: "打开 CAD 图纸 (.dxf / .dwg)", keywords: "import cad dxf dwg", action: handleOpenDxf },
-      { id: "sample", group: "文件", label: "加载示例户型（一室一厅）", keywords: "sample demo room", action: handleLoadSample },
-      { id: "cam-bird", group: "视角", label: "切换到鸟瞰全景", shortcut: "1", action: () => jumpCameraPreset("birdeye") },
-      { id: "cam-plan", group: "视角", label: "切换到顶视平面绘制", shortcut: "0", action: () => jumpCameraPreset("plan") },
-      { id: "cam-living", group: "视角", label: "跳转到客厅人视角", shortcut: "2", action: () => jumpCameraPreset("living") },
-      { id: "cam-bed", group: "视角", label: "跳转到主卧人视角", shortcut: "3", action: () => jumpCameraPreset("bedroom") },
-      { id: "cam-walk", group: "视角", label: "进入 WASD 自由漫游", action: () => jumpCameraPreset("walk") },
-      { id: "tool-nav", group: "工具", label: "浏览模式", shortcut: "V", action: () => selectTool("navigate") },
+      { id: "sample", group: "文件", label: "加载示例户型（现代一室一厅）", keywords: "sample demo room", action: handleLoadSample },
+      { id: "cam-bird", group: "视角", label: "鸟瞰全景 / 居中适配", shortcut: "1 / F", action: () => jumpCameraPreset("birdeye") },
+      { id: "cam-plan", group: "视角", label: "顶视平面绘制", shortcut: "0", action: () => jumpCameraPreset("plan") },
+      { id: "cam-living", group: "视角", label: "客厅人视角", shortcut: "2", action: () => jumpCameraPreset("living") },
+      { id: "cam-bed", group: "视角", label: "主卧人视角", shortcut: "3", action: () => jumpCameraPreset("bedroom") },
+      { id: "cam-walk", group: "视角", label: "WASD 室内漫游", action: () => jumpCameraPreset("walk") },
+      { id: "tool-nav", group: "工具", label: "浏览与选中移动", shortcut: "V", action: () => selectTool("navigate") },
       { id: "tool-wall", group: "工具", label: "画墙", shortcut: "W", action: () => selectTool("draw_wall") },
       { id: "tool-win", group: "工具", label: "画窗", shortcut: "N", action: () => selectTool("draw_window") },
       { id: "tool-door", group: "工具", label: "画门", shortcut: "D", action: () => selectTool("draw_door") },
       { id: "tool-slide", group: "工具", label: "画推拉门", action: () => selectTool("draw_sliding") },
+      { id: "tool-measure", group: "工具", label: "3D 尺子测距", shortcut: "M", action: () => selectTool("measure") },
       { id: "tool-del", group: "工具", label: "删除构件", shortcut: "X", action: () => selectTool("delete") },
-      { id: "render-bob", group: "出图", label: "使用 Bob 本地光追出图", keywords: "raytrace metal render", action: handleRunBobRender },
+      { id: "render-bob", group: "出图", label: "Bob 本地光追出图", keywords: "raytrace metal render", action: handleRunBobRender },
       { id: "render-ai", group: "出图", label: "导出 AI 4通道参照图", keywords: "clay depth lineart segment", action: handleExportPasses },
-      { id: "tab-bob", group: "面板", label: "打开模型摆件库 (Bob)", action: () => { setRightOpen(true); setRightTab("bob"); } },
-      { id: "toggle-left", group: "布局", label: "展开 / 收起左侧面板", shortcut: "[", action: () => setLeftOpen((v) => !v) },
-      { id: "toggle-right", group: "布局", label: "展开 / 收起右侧面板", shortcut: "]", action: () => setRightOpen((v) => !v) },
-      { id: "toggle-ceil", group: "显示", label: "显示 / 隐藏屋顶", action: () => patchOpts({ showCeiling: !optsRef.current.showCeiling }) },
-      { id: "toggle-xray", group: "显示", label: "开启 / 关闭墙体透视", action: () => patchOpts({ xrayWalls: !optsRef.current.xrayWalls }) },
-      { id: "toggle-struct", group: "显示", label: "切换 6 类建筑构造着色", action: () => patchOpts({ showStructureColor: !optsRef.current.showStructureColor }) },
+      { id: "tab-bob", group: "面板", label: "打开家具摆件库", action: () => { setRightOpen(true); setRightTab("bob"); } },
+      { id: "zen-mode", group: "布局", label: "切换全屏 3D（收放双侧栏）", shortcut: "Tab", action: () => { setLeftOpen((l) => { const n = !l; setRightOpen(n); return n; }); } },
+      { id: "vis-white", group: "显示", label: "视觉模式：白模效果", action: () => applyVisualPreset("white") },
+      { id: "vis-xray", group: "显示", label: "视觉模式：透视看图", action: () => applyVisualPreset("xray") },
+      { id: "vis-struct", group: "显示", label: "视觉模式：6 类构造核查", action: () => applyVisualPreset("structure") },
     ],
     [bobStatus, sceneData, bobStyle, bobQuality, useGpu, placedModels, roomName, stylePreset, userPrompt]
   );
 
   const ceilingH = sceneData?.document.meta.default_ceiling_height_m ?? 2.85;
-  const isDrawingTool = opts.activeTool !== "navigate" && opts.activeTool !== "delete";
+  const isDrawingTool =
+    opts.activeTool === "draw_wall" ||
+    opts.activeTool === "draw_door" ||
+    opts.activeTool === "draw_window" ||
+    opts.activeTool === "draw_sliding";
+  const effectiveLeftOpen = Boolean(sceneData) && leftOpen;
+  const effectiveRightOpen = Boolean(sceneData) && rightOpen;
+  const activeVisualMode = opts.showStructureColor
+    ? "structure"
+    : opts.xrayWalls
+    ? "xray"
+    : "white";
+  const selectedModel = placedModels.find((m) => m.id === selectedModelId) ?? null;
+
+  const footerMouseHint = useMemo(() => {
+    if (selectedModel) return "拖动地面移动摆件（按住 Shift 取消吸附）· R 旋转 45° · Del 删除";
+    if (opts.activeTool === "measure") return "左键点击两点测量距离 · 右键或 Esc 清除";
+    if (opts.activeTool === "delete") return "左键点击墙体、门窗或摆件删除 · ⌘Z 撤销";
+    if (isDrawingTool) return "左键定起点与终点（Shift 正交）· 右键取消 · ⌘Z 撤销";
+    if (opts.cameraMode === "walk") return "WASD 移动 · 左键拖动环顾 · Shift 加速";
+    return "左键旋转 · 右键平移 · 滚轮缩放 · 点击摆件可拖动";
+  }, [selectedModel, opts.activeTool, opts.cameraMode, isDrawingTool]);
 
   return (
     <div className="studio-shell">
@@ -685,21 +892,25 @@ export const App: React.FC = () => {
             <span className="brand-mark" />
             <strong>Planova</strong>
           </div>
-          <span className="doc-pill" title={sceneData?.document.meta.name ?? "未打开图纸"}>
-            {sceneData?.document.meta.name ?? "未打开图纸"}
-          </span>
+          {sceneData && (
+            <span className="doc-pill" title={sceneData.document.meta.name}>
+              {sceneData.document.meta.name}
+            </span>
+          )}
           <button className="btn-ghost" onClick={handleOpenDxf} title="导入 DXF / DWG 图纸">
             <IconFolderOpen size={14} />
             <span>打开图纸</span>
           </button>
-          <div className="icon-group">
-            <button className="btn-icon" onClick={handleUndo} title="撤销 (⌘Z)">
-              <IconUndo size={14} />
-            </button>
-            <button className="btn-icon" onClick={handleRedo} title="重做 (⇧⌘Z)">
-              <IconRedo size={14} />
-            </button>
-          </div>
+          {sceneData && (
+            <div className="icon-group">
+              <button className="btn-icon" onClick={handleUndo} title="撤销 (⌘Z)">
+                <IconUndo size={14} />
+              </button>
+              <button className="btn-icon" onClick={handleRedo} title="重做 (⇧⌘Z)">
+                <IconRedo size={14} />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Center Spatial Mode Switcher */}
@@ -720,6 +931,7 @@ export const App: React.FC = () => {
           </button>
           <button
             className={viewMode === "legends" ? "active" : ""}
+            disabled={!sceneData}
             onClick={() => switchWorkspaceView("legends")}
           >
             <IconGrid size={14} />
@@ -737,22 +949,35 @@ export const App: React.FC = () => {
             <span>命令</span>
             <kbd>⌘K</kbd>
           </button>
-          <div className="icon-group">
-            <button
-              className={leftOpen ? "btn-icon active" : "btn-icon"}
-              onClick={() => setLeftOpen((v) => !v)}
-              title="切换左侧面板 ([)"
-            >
-              <IconPanelLeft size={14} />
-            </button>
-            <button
-              className={rightOpen ? "btn-icon active" : "btn-icon"}
-              onClick={() => setRightOpen((v) => !v)}
-              title="切换右侧面板 (])"
-            >
-              <IconPanelRight size={14} />
-            </button>
-          </div>
+          {sceneData && (
+            <div className="icon-group">
+              <button
+                className={leftOpen ? "btn-icon active" : "btn-icon"}
+                onClick={() => setLeftOpen((v) => !v)}
+                title="左侧面板 ([)"
+              >
+                <IconPanelLeft size={14} />
+              </button>
+              <button
+                className={!leftOpen && !rightOpen ? "btn-icon active" : "btn-icon"}
+                onClick={() => {
+                  const next = !(leftOpen || rightOpen);
+                  setLeftOpen(next);
+                  setRightOpen(next);
+                }}
+                title="全屏 3D 画布 (Tab)"
+              >
+                <IconMaximize size={13} />
+              </button>
+              <button
+                className={rightOpen ? "btn-icon active" : "btn-icon"}
+                onClick={() => setRightOpen((v) => !v)}
+                title="右侧面板 (])"
+              >
+                <IconPanelRight size={14} />
+              </button>
+            </div>
+          )}
           <button
             className="btn btn-amber"
             disabled={!sceneData || renderingBob || exportingPasses}
@@ -767,13 +992,13 @@ export const App: React.FC = () => {
       <div
         className="workspace"
         style={{
-          gridTemplateColumns: `${leftOpen ? "var(--left-panel-w)" : "0px"} 1fr ${
-            rightOpen ? "var(--right-panel-w)" : "0px"
+          gridTemplateColumns: `${effectiveLeftOpen ? "var(--left-panel-w)" : "0px"} 1fr ${
+            effectiveRightOpen ? "var(--right-panel-w)" : "0px"
           }`,
         }}
       >
         {/* Left Inspector */}
-        <aside className={leftOpen ? "sidebar left" : "sidebar left collapsed"}>
+        <aside className={effectiveLeftOpen ? "sidebar left" : "sidebar left collapsed"}>
           <div className="panel-tabs cols-2">
             <button
               className={leftTab === "layers" ? "active" : ""}
@@ -785,12 +1010,47 @@ export const App: React.FC = () => {
               className={leftTab === "items" ? "active" : ""}
               onClick={() => setLeftTab("items")}
             >
-              空间清单 ({sceneData?.document.furniture.length ?? 0})
+              空间清单 ({(sceneData?.document.furniture.length ?? 0) + placedModels.length})
             </button>
           </div>
 
           {leftTab === "layers" ? (
             <div className="panel-scroll">
+              {/* 1-Click Visual Display Presets */}
+              <section className="panel-sec">
+                <h3>显示模式</h3>
+                <div className="quick-3-row">
+                  <button
+                    className={activeVisualMode === "white" ? "chip active" : "chip"}
+                    onClick={() => applyVisualPreset("white")}
+                  >
+                    白模效果
+                  </button>
+                  <button
+                    className={activeVisualMode === "xray" ? "chip active" : "chip"}
+                    onClick={() => applyVisualPreset("xray")}
+                  >
+                    透视看图
+                  </button>
+                  <button
+                    className={activeVisualMode === "structure" ? "chip active" : "chip"}
+                    onClick={() => applyVisualPreset("structure")}
+                  >
+                    结构核查
+                  </button>
+                </div>
+                {opts.showStructureColor && (
+                  <div className="struct-legend-grid">
+                    <span><i style={{ background: "#d9534f" }} />剪力墙/柱</span>
+                    <span><i style={{ background: "#9333ea" }} />烟道立管</span>
+                    <span><i style={{ background: "#0ea5e9" }} />飘窗构造</span>
+                    <span><i style={{ background: "#64748b" }} />空调机位</span>
+                    <span><i style={{ background: "#f59e0b" }} />顶面结构梁</span>
+                    <span><i style={{ background: "#10b981" }} />门窗过梁</span>
+                  </div>
+                )}
+              </section>
+
               <section className="panel-sec">
                 <h3>空间高度</h3>
                 <label className="slider-row">
@@ -819,7 +1079,7 @@ export const App: React.FC = () => {
               </section>
 
               <section className="panel-sec">
-                <h3>常用显示</h3>
+                <h3>图层开关</h3>
                 <div className="toggle-list">
                   <label className="toggle-row">
                     <span>显示家具</span>
@@ -845,14 +1105,6 @@ export const App: React.FC = () => {
                       onChange={(e) => patchOpts({ showCadUnderlay: e.target.checked })}
                     />
                   </label>
-                  <label className="toggle-row">
-                    <span>墙体半透明透视</span>
-                    <input
-                      type="checkbox"
-                      checked={opts.xrayWalls}
-                      onChange={(e) => patchOpts({ xrayWalls: e.target.checked })}
-                    />
-                  </label>
                 </div>
 
                 {opts.showCadUnderlay && (
@@ -871,14 +1123,13 @@ export const App: React.FC = () => {
                 )}
               </section>
 
-              {/* Progressive Disclosure: Professional Display & Structural Inspection */}
               <section className="panel-sec">
                 <button
                   className="collapse-toggle"
                   onClick={() => setShowProDisplay((v) => !v)}
                   aria-expanded={showProDisplay}
                 >
-                  <span className="collapse-title">专业渲染与构造核查</span>
+                  <span className="collapse-title">专业显示选项</span>
                   {showProDisplay ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
                 </button>
 
@@ -909,25 +1160,7 @@ export const App: React.FC = () => {
                           onChange={(e) => patchOpts({ autoHideBackWalls: e.target.checked })}
                         />
                       </label>
-                      <label className="toggle-row">
-                        <span>6 类建筑构造着色</span>
-                        <input
-                          type="checkbox"
-                          checked={opts.showStructureColor}
-                          onChange={(e) => patchOpts({ showStructureColor: e.target.checked })}
-                        />
-                      </label>
                     </div>
-                    {opts.showStructureColor && (
-                      <div className="struct-legend-grid">
-                        <span><i style={{ background: "#d9534f" }} />剪力墙/柱</span>
-                        <span><i style={{ background: "#9333ea" }} />烟道立管</span>
-                        <span><i style={{ background: "#0ea5e9" }} />飘窗构造</span>
-                        <span><i style={{ background: "#64748b" }} />空调机位</span>
-                        <span><i style={{ background: "#f59e0b" }} />顶面结构梁</span>
-                        <span><i style={{ background: "#10b981" }} />门窗过梁</span>
-                      </div>
-                    )}
                   </div>
                 )}
               </section>
@@ -939,11 +1172,45 @@ export const App: React.FC = () => {
                   className="text-input"
                   value={itemSearch}
                   onChange={(e) => setItemSearch(e.target.value)}
-                  placeholder="搜索家具、洁具或编号..."
+                  placeholder="搜索家具、摆件或编号..."
                 />
+
+                {placedModels.length > 0 && (
+                  <>
+                    <h3>已放入摆件 ({placedModels.length})</h3>
+                    <div className="item-list">
+                      {placedModels.map((m) => (
+                        <div
+                          key={m.id}
+                          className={m.id === selectedModelId ? "item-row selected" : "item-row"}
+                          onClick={() => {
+                            setSelectedModelId(m.id);
+                            vpRef.current?.selectBobModel(m.id);
+                            setRightTab("bob");
+                          }}
+                        >
+                          <span className="item-id amber">BOB</span>
+                          <span className="item-name">{m.name}</span>
+                          <button
+                            className="icon-tiny"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemovePlacedModel(m.id);
+                            }}
+                            title="移除"
+                          >
+                            <IconX size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <h3>户型原有家具 ({filteredFurniture.length})</h3>
                 <div className="item-list">
                   {filteredFurniture.length === 0 ? (
-                    <div className="empty-hint">暂无家具构件</div>
+                    <div className="empty-hint">无匹配家具</div>
                   ) : (
                     filteredFurniture.map((f) => (
                       <div
@@ -987,16 +1254,22 @@ export const App: React.FC = () => {
         <main className="viewport-stage">
           <div ref={viewportHostRef} className="viewport-canvas" />
 
-          {/* Clean, Minimal Empty Canvas Action (Zero onboarding / zero tutorial fluff) */}
+          {/* Clean, Minimal Full-Canvas Start Choices (No tutorials, no clutter) */}
           {startupDone && !sceneData && viewMode !== "legends" && (
-            <div className="empty-stage-actions">
-              <button className="btn-stage primary" onClick={handleOpenDxf}>
-                <IconFolderOpen size={17} />
-                <span>打开 CAD 图纸 (.dxf / .dwg)</span>
+            <div className="start-hub">
+              <button className="start-card primary" onClick={handleOpenDxf}>
+                <div className="start-card-icon blue">
+                  <IconFolderOpen size={22} />
+                </div>
+                <strong>打开 CAD 图纸</strong>
+                <span>支持 .dxf / .dwg 施工图</span>
               </button>
-              <button className="btn-stage secondary" onClick={handleLoadSample}>
-                <IconHome size={17} />
-                <span>加载示例户型</span>
+              <button className="start-card" onClick={handleLoadSample}>
+                <div className="start-card-icon amber">
+                  <IconHome size={22} />
+                </div>
+                <strong>现代一室一厅样板房</strong>
+                <span>直接打开内置 3D 户型</span>
               </button>
             </div>
           )}
@@ -1010,15 +1283,33 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Top Non-Overlapping HUD Row (Camera Capsule + Status Chip) */}
-          {viewMode !== "legends" && (sceneData || statusMsg) && (
+          {/* Live 3D Ruler Floating Dimension Readout */}
+          {measureReadout && viewMode !== "legends" && (
+            <div
+              className="measure-badge"
+              style={{
+                left: `${measureReadout.screenPos[0]}px`,
+                top: `${measureReadout.screenPos[1]}px`,
+              }}
+            >
+              <strong>{measureReadout.distanceM.toFixed(2)} m</strong>
+              {measureReadout.distanceM > 0.05 && (
+                <span>
+                  ΔX {measureReadout.dxM.toFixed(2)} · ΔY {measureReadout.dyM.toFixed(2)}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Top Non-Overlapping HUD Row */}
+          {viewMode !== "legends" && (sceneData || toastMsg) && (
             <div className="hud-top-row">
               {sceneData ? (
                 <div className="hud-cam-bar">
                   <button
                     className={activeCamPreset === "birdeye" ? "active" : ""}
                     onClick={() => jumpCameraPreset("birdeye")}
-                    title="鸟瞰全景 (1)"
+                    title="鸟瞰全景 (1 / F)"
                   >
                     鸟瞰
                   </button>
@@ -1032,21 +1323,21 @@ export const App: React.FC = () => {
                   <button
                     className={activeCamPreset === "living" ? "active" : ""}
                     onClick={() => jumpCameraPreset("living")}
-                    title="客厅人视角 (2)"
+                    title="客厅视角 (2)"
                   >
                     客厅
                   </button>
                   <button
                     className={activeCamPreset === "bedroom" ? "active" : ""}
                     onClick={() => jumpCameraPreset("bedroom")}
-                    title="主卧人视角 (3)"
+                    title="主卧视角 (3)"
                   >
                     主卧
                   </button>
                   <button
                     className={activeCamPreset === "walk" ? "active" : ""}
                     onClick={() => jumpCameraPreset("walk")}
-                    title="室内第一人称漫游 (WASD)"
+                    title="室内漫游 (WASD)"
                   >
                     <IconWalk size={13} />
                     <span>漫游</span>
@@ -1055,7 +1346,7 @@ export const App: React.FC = () => {
                   <button
                     className={showFrameGuide ? "active" : ""}
                     onClick={() => setShowFrameGuide((v) => !v)}
-                    title="切换 3:2 出图取景框"
+                    title="3:2 出图取景框"
                   >
                     <IconFrame size={13} />
                     <span>3:2</span>
@@ -1065,13 +1356,64 @@ export const App: React.FC = () => {
                 <div />
               )}
 
-              {statusMsg && <div className="hud-status">{statusMsg}</div>}
+              {toastMsg && <div className="hud-status">{toastMsg}</div>}
             </div>
           )}
 
-          {/* Bottom-Center Floating Tool Dock */}
+          {/* Bottom-Center Floating Tool Dock + Contextual Popovers */}
           {sceneData && viewMode !== "legends" && (
             <div className="floating-dock-wrap">
+              {/* Direct Selected Bob Furniture Action Bar */}
+              {selectedModel && opts.activeTool === "navigate" && (
+                <div className="selection-bar">
+                  <span className="selection-title">{selectedModel.name}</span>
+                  <span className="hud-divider" />
+                  <button
+                    className="sel-btn"
+                    onClick={() =>
+                      handleUpdatePlacedTransform(
+                        selectedModel.id,
+                        selectedModel.position_cad,
+                        (selectedModel.yaw_deg + 45) % 360,
+                        selectedModel.scale
+                      )
+                    }
+                    title="旋转 45° (R)"
+                  >
+                    <IconRotateCw size={13} />
+                    <span>旋转</span>
+                  </button>
+                  <button
+                    className="sel-btn"
+                    onClick={() => handleDuplicatePlacedModel(selectedModel)}
+                    title="复制一份"
+                  >
+                    <IconCopy size={13} />
+                    <span>复制</span>
+                  </button>
+                  <button
+                    className="sel-btn"
+                    onClick={() => {
+                      const [cx, cy] = selectedModel.position_cad;
+                      vpRef.current?.teleportToCadPoint(cx, cy - 2.0, cx, cy, 24);
+                      patchOpts({ cameraMode: "walk", showCeiling: false });
+                    }}
+                    title="拉近查看"
+                  >
+                    <IconTarget size={13} />
+                    <span>聚焦</span>
+                  </button>
+                  <button
+                    className="sel-btn danger"
+                    onClick={() => handleRemovePlacedModel(selectedModel.id)}
+                    title="删除 (Delete)"
+                  >
+                    <IconTrash size={13} />
+                    <span>删除</span>
+                  </button>
+                </div>
+              )}
+
               {toolHint && <div className="hud-tool-banner">{toolHint}</div>}
 
               {isDrawingTool && (
@@ -1124,7 +1466,7 @@ export const App: React.FC = () => {
                 <button
                   className={opts.activeTool === "navigate" ? "dock-btn active" : "dock-btn"}
                   onClick={() => selectTool("navigate")}
-                  title="浏览与旋转视图 (V)"
+                  title="浏览与拖动摆件 (V)"
                 >
                   <IconPointer size={14} />
                   <span>浏览</span>
@@ -1134,7 +1476,7 @@ export const App: React.FC = () => {
                 <button
                   className={opts.activeTool === "draw_wall" ? "dock-btn active" : "dock-btn"}
                   onClick={() => selectTool("draw_wall")}
-                  title="补画墙体 (W)"
+                  title="画墙 (W)"
                 >
                   <IconWall size={14} />
                   <span>画墙</span>
@@ -1143,7 +1485,7 @@ export const App: React.FC = () => {
                 <button
                   className={opts.activeTool === "draw_window" ? "dock-btn active" : "dock-btn"}
                   onClick={() => selectTool("draw_window")}
-                  title="补画窗户 (N)"
+                  title="画窗 (N)"
                 >
                   <IconWindow size={14} />
                   <span>画窗</span>
@@ -1152,7 +1494,7 @@ export const App: React.FC = () => {
                 <button
                   className={opts.activeTool === "draw_door" ? "dock-btn active" : "dock-btn"}
                   onClick={() => selectTool("draw_door")}
-                  title="补画房门 (D)"
+                  title="画门 (D)"
                 >
                   <IconDoor size={14} />
                   <span>画门</span>
@@ -1161,11 +1503,20 @@ export const App: React.FC = () => {
                 <button
                   className={opts.activeTool === "draw_sliding" ? "dock-btn active" : "dock-btn"}
                   onClick={() => selectTool("draw_sliding")}
-                  title="补画推拉门"
+                  title="推拉门"
                 >
                   <span>推拉门</span>
                 </button>
                 <span className="hud-divider" />
+                <button
+                  className={opts.activeTool === "measure" ? "dock-btn active" : "dock-btn"}
+                  onClick={() => selectTool("measure")}
+                  title="3D 尺子测距 (M)"
+                >
+                  <IconRuler size={14} />
+                  <span>测距</span>
+                  <kbd>M</kbd>
+                </button>
                 <button
                   className={
                     opts.activeTool === "delete" ? "dock-btn danger active" : "dock-btn danger"
@@ -1209,8 +1560,8 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Right Contextual Inspector (Fixed 3-column Tabs) */}
-        <aside className={rightOpen ? "sidebar right" : "sidebar right collapsed"}>
+        {/* Right Contextual Inspector */}
+        <aside className={effectiveRightOpen ? "sidebar right" : "sidebar right collapsed"}>
           <div className="panel-tabs cols-3">
             <button
               className={rightTab === "camera" ? "active" : ""}
@@ -1281,7 +1632,6 @@ export const App: React.FC = () => {
                 </div>
               </section>
 
-              {/* Progressive Disclosure: Pro Camera & Sun Sliders */}
               <section className="panel-sec">
                 <button
                   className="collapse-toggle"
@@ -1361,9 +1711,16 @@ export const App: React.FC = () => {
               status={bobStatus}
               presets={bobPresets}
               placedModels={placedModels}
+              selectedModelId={selectedModelId}
               useGpu={useGpu}
-              onPlaceGlbModel={async (model, glbBytes) => {
+              getDropPointCad={() => vpRef.current?.getFloorDropPointCad() ?? [0, 0]}
+              onSelectModel={(id) => {
+                setSelectedModelId(id);
+                vpRef.current?.selectBobModel(id);
+              }}
+              onPlaceGlbModel={async (model, glbBytes, presetId) => {
                 if (glbBytes) {
+                  bobGlbCacheRef.current.set(model.id, glbBytes.slice(0));
                   await vpRef.current?.upsertBobGlbModel(
                     model.id,
                     glbBytes,
@@ -1371,22 +1728,25 @@ export const App: React.FC = () => {
                     model.yaw_deg,
                     model.scale
                   );
+                } else if (!isTauriRuntime()) {
+                  const spec = (presetId && PRESET_PLACEHOLDER_SPEC[presetId]) || {
+                    size: [1.0, 0.65, 0.5] as [number, number, number],
+                    color: 0x9c7853,
+                  };
+                  vpRef.current?.upsertBobPlaceholderModel(
+                    model.id,
+                    spec.size,
+                    spec.color,
+                    model.position_cad,
+                    model.yaw_deg,
+                    model.scale
+                  );
                 }
                 setPlacedModels((prev) => [model, ...prev]);
+                setSelectedModelId(model.id);
               }}
-              onUpdatePlacedTransform={(id, posCad, yawDeg, scale) => {
-                vpRef.current?.updateBobModelTransform(id, posCad, yawDeg, scale);
-                setPlacedModels((prev) =>
-                  prev.map((m) =>
-                    m.id === id ? { ...m, position_cad: posCad, yaw_deg: yawDeg, scale } : m
-                  )
-                );
-              }}
-              onRemovePlacedModel={(id) => {
-                vpRef.current?.removeBobModel(id);
-                setPlacedModels((prev) => prev.filter((m) => m.id !== id));
-                setStatusMsg("已移除摆件");
-              }}
+              onUpdatePlacedTransform={handleUpdatePlacedTransform}
+              onRemovePlacedModel={handleRemovePlacedModel}
               onFocusCadPoint={(cx, cy) => {
                 setViewMode("3d");
                 setActiveCamPreset("walk");
@@ -1398,7 +1758,7 @@ export const App: React.FC = () => {
                 });
               }}
               onOpenLightbox={(img) => setLightboxImage(img)}
-              onStatusMsg={(msg) => setStatusMsg(msg)}
+              onStatusMsg={(msg) => notify(msg)}
             />
           ) : (
             <RenderPanel
@@ -1413,6 +1773,8 @@ export const App: React.FC = () => {
               bobQuality={bobQuality}
               onChangeBobQuality={setBobQuality}
               bobRender={bobRender}
+              renderHistory={renderHistory}
+              onSelectHistoryRender={(item) => setBobRender(item.payload)}
               onRunBobRender={handleRunBobRender}
               roomName={roomName}
               onChangeRoomName={setRoomName}
@@ -1431,6 +1793,20 @@ export const App: React.FC = () => {
         </aside>
       </div>
 
+      {/* Pro Bottom Status Bar (quiet, context-sensitive like Blender / Rhino / VS Code) */}
+      {sceneData && (
+        <footer className="statusbar">
+          <span className="status-left">{footerMouseHint}</span>
+          <span className="status-right">
+            <span>{sceneData.document.walls.length} 墙</span>
+            <span>{sceneData.document.openings.length} 门窗</span>
+            <span>{sceneData.document.furniture.length + placedModels.length} 家具</span>
+            <span className="status-sep">·</span>
+            <span>Tab 全屏</span>
+          </span>
+        </footer>
+      )}
+
       {/* Pro Command Palette (⌘K) */}
       <CommandPalette open={cmdOpen} items={commandItems} onClose={() => setCmdOpen(false)} />
 
@@ -1440,10 +1816,20 @@ export const App: React.FC = () => {
           <div className="lightbox-box" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-top">
               <strong>{lightboxImage.label}</strong>
-              <button className="btn-ghost" onClick={() => setLightboxImage(null)}>
-                <IconX size={14} />
-                <span>关闭</span>
-              </button>
+              <div className="lightbox-actions">
+                <a
+                  className="btn-ghost"
+                  href={lightboxImage.dataUrl}
+                  download={`planova-${Date.now()}.png`}
+                >
+                  <IconDownload size={13} />
+                  <span>保存图片</span>
+                </a>
+                <button className="btn-ghost" onClick={() => setLightboxImage(null)}>
+                  <IconX size={14} />
+                  <span>关闭</span>
+                </button>
+              </div>
             </div>
             <img src={lightboxImage.dataUrl} alt={lightboxImage.label} />
           </div>

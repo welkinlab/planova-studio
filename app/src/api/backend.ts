@@ -246,6 +246,22 @@ const BROWSER_PRESETS: BobPresetTemplate[] = [
     default_material: "wood",
     script: `dining_table = box(1.60, 0.85, 0.04, z0=0.71) | bevel(vertical, 0.06, segs=8) | mat("wood")`,
   },
+  {
+    id: "lounge_chair",
+    name: "中古休闲单椅",
+    category: "客厅单椅",
+    description: "0.72×0.74×0.78m 实木框架配柔和米白布艺坐垫",
+    default_material: "fabric",
+    script: `seat = box(0.62, 0.60, 0.13, z0=0.40) | bevel(all, 0.035, segs=4) | mat("fabric")`,
+  },
+  {
+    id: "minimal_desk",
+    name: "极简学习书桌",
+    category: "书房家具",
+    description: "1.40×0.65×0.75m 悬挑桌面带抽屉盒",
+    default_material: "wood",
+    script: `study_desk = box(1.40, 0.65, 0.036, z0=0.714) | mat("wood")`,
+  },
 ];
 
 let browserState: ScenePayload | null = null;

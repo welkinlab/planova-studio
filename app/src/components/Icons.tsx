@@ -221,3 +221,108 @@ export const IconWalk: React.FC<IconProps> = (p) => (
     <path d="M10 21l2-6 3 2v4M8 14l2-4 4 1 3 3" />
   </Base>
 );
+
+export const IconRuler: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <path d="M4 16L16 4l4 4L8 20l-4-4z" />
+    <path d="M12.5 7.5l2 2M9.5 10.5l2 2M6.5 13.5l2 2" />
+  </Base>
+);
+
+export const IconRotateCw: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <path d="M21 3v6h-6" />
+  </Base>
+);
+
+export const IconCopy: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </Base>
+);
+
+export const IconDownload: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <path d="M12 3v12M7 10l5 5 5-5" />
+    <path d="M4 19h16" />
+  </Base>
+);
+
+export const IconMaximize: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+  </Base>
+);
+
+export const IconTarget: React.FC<IconProps> = (p) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="8" />
+    <circle cx="12" cy="12" r="2.5" />
+    <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+  </Base>
+);
+
+/** Clean minimalist architectural line-art thumbnails for built-in Bob furniture presets */
+export const FurnitureThumb: React.FC<{ presetId: string }> = ({ presetId }) => {
+  switch (presetId) {
+    case "walnut_coffee_table":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <rect x="8" y="13" width="48" height="6" rx="2.5" fill="rgba(229,147,23,0.2)" stroke="#e5a95c" strokeWidth="1.6" />
+          <line x1="16" y1="25" x2="48" y2="25" stroke="#9aa3b2" strokeWidth="1.4" />
+          <line x1="14" y1="19" x2="14" y2="33" stroke="#e5a95c" strokeWidth="1.8" strokeLinecap="round" />
+          <line x1="50" y1="19" x2="50" y2="33" stroke="#e5a95c" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    case "wabi_side_table":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <ellipse cx="32" cy="11" rx="14" ry="4" fill="rgba(242,241,237,0.14)" stroke="#dcd8ce" strokeWidth="1.6" />
+          <path d="M22 14 L27 23 L21 33 H43 L37 23 L42 14" fill="rgba(242,241,237,0.08)" stroke="#dcd8ce" strokeWidth="1.5" strokeLinejoin="round" />
+        </svg>
+      );
+    case "brass_floor_lamp":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <path d="M25 6 H39 L43 15 H21 Z" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" strokeWidth="1.5" strokeLinejoin="round" />
+          <line x1="32" y1="15" x2="32" y2="33" stroke="#d9a441" strokeWidth="1.8" />
+          <ellipse cx="32" cy="34" rx="9" ry="2.2" fill="rgba(220,216,206,0.2)" stroke="#dcd8ce" strokeWidth="1.4" />
+        </svg>
+      );
+    case "oak_dining_table":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <rect x="6" y="10" width="52" height="5" rx="2" fill="rgba(214,167,114,0.22)" stroke="#d6a772" strokeWidth="1.6" />
+          <line x1="12" y1="15" x2="12" y2="33" stroke="#d6a772" strokeWidth="2" strokeLinecap="round" />
+          <line x1="52" y1="15" x2="52" y2="33" stroke="#d6a772" strokeWidth="2" strokeLinecap="round" />
+          <line x1="12" y1="18" x2="52" y2="18" stroke="#9aa3b2" strokeWidth="1.2" />
+        </svg>
+      );
+    case "lounge_chair":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <rect x="19" y="8" width="26" height="12" rx="3" fill="rgba(167,201,180,0.18)" stroke="#a8cbb7" strokeWidth="1.5" />
+          <rect x="17" y="19" width="30" height="7" rx="2.5" fill="rgba(167,201,180,0.24)" stroke="#a8cbb7" strokeWidth="1.5" />
+          <line x1="21" y1="26" x2="19" y2="34" stroke="#d6a772" strokeWidth="1.8" strokeLinecap="round" />
+          <line x1="43" y1="26" x2="45" y2="34" stroke="#d6a772" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    case "minimal_desk":
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <rect x="8" y="11" width="48" height="4.5" rx="1.5" fill="rgba(180,198,220,0.2)" stroke="#8cb6e8" strokeWidth="1.6" />
+          <rect x="37" y="15.5" width="14" height="7" rx="1.2" fill="rgba(180,198,220,0.14)" stroke="#8cb6e8" strokeWidth="1.4" />
+          <line x1="12" y1="15.5" x2="12" y2="33" stroke="#8cb6e8" strokeWidth="1.8" strokeLinecap="round" />
+          <line x1="52" y1="15.5" x2="52" y2="33" stroke="#8cb6e8" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 64 40" className="furn-thumb" aria-hidden="true">
+          <rect x="18" y="10" width="28" height="20" rx="3" fill="rgba(77,163,255,0.15)" stroke="#6ab0ff" strokeWidth="1.6" />
+        </svg>
+      );
+  }
+};

@@ -21,7 +21,16 @@ export type ActiveTool =
   | "draw_door"
   | "draw_window"
   | "draw_sliding"
+  | "measure"
   | "delete";
+
+export interface MeasureReadout {
+  distanceM: number;
+  dxM: number;
+  dyM: number;
+  screenPos: [number, number];
+  locked: boolean;
+}
 
 export interface ViewportOptions {
   focalLengthMm: number;
@@ -57,6 +66,9 @@ export interface ViewportCallbacks {
   ) => void;
   onDeleteElement?: (elementId: string) => void;
   onToolHint?: (hint: string | null) => void;
+  onSelectBobModel?: (id: string | null) => void;
+  onDragBobModel?: (id: string, posCad: [number, number, number]) => void;
+  onMeasureUpdate?: (readout: MeasureReadout | null) => void;
 }
 
 const SEMANTIC_COLORS: Record<number, number> = {
@@ -159,6 +171,21 @@ export class InteriorViewport {
   private hoveredDeleteRecord: MeshRecord | null = null;
   private deleteHoverMat: THREE.MeshBasicMaterial;
 
+  // Direct Bob model selection & floor-drag state
+  private selectedBobId: string | null = null;
+  private draggingBobId: string | null = null;
+  private dragOffsetCad: [number, number] = [0, 0];
+  private dragBaseZ = 0;
+  private selectionRing: THREE.Mesh;
+
+  // 3D Ruler / Measure tool state
+  private measureStartCad: [number, number] | null = null;
+  private measureEndCad: [number, number] | null = null;
+  private measureLocked = false;
+  private measureLine: THREE.Line;
+  private measurePinA: THREE.Mesh;
+  private measurePinB: THREE.Mesh;
+
   // Walkthrough controls state
   private keysPressed = new Set<string>();
   private isWalkDragging = false;
@@ -248,6 +275,48 @@ export class InteriorViewport {
       opacity: 0.65,
       side: THREE.DoubleSide,
     });
+
+    // Glowing architectural selection ring for placed Bob models (in Y-up scene)
+    const selRingGeo = new THREE.RingGeometry(0.45, 0.54, 48);
+    selRingGeo.rotateX(-Math.PI / 2);
+    const selRingMat = new THREE.MeshBasicMaterial({
+      color: 0x2f88ff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    this.selectionRing = new THREE.Mesh(selRingGeo, selRingMat);
+    this.selectionRing.visible = false;
+    this.scene.add(this.selectionRing);
+
+    // 3D Ruler line & endpoint pins (in Z-up helperGroup)
+    const mLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0.06),
+      new THREE.Vector3(0, 0, 0.06),
+    ]);
+    const mLineMat = new THREE.LineBasicMaterial({
+      color: 0x2f88ff,
+      depthTest: false,
+    });
+    this.measureLine = new THREE.Line(mLineGeo, mLineMat);
+    this.measureLine.visible = false;
+    this.measureLine.renderOrder = 20;
+    this.helperGroup.add(this.measureLine);
+
+    const pinGeo = new THREE.CircleGeometry(0.08, 24);
+    const pinMat = new THREE.MeshBasicMaterial({
+      color: 0x2f88ff,
+      side: THREE.DoubleSide,
+      depthTest: false,
+    });
+    this.measurePinA = new THREE.Mesh(pinGeo, pinMat);
+    this.measurePinA.visible = false;
+    this.measurePinA.renderOrder = 21;
+    this.measurePinB = new THREE.Mesh(pinGeo, pinMat.clone());
+    this.measurePinB.visible = false;
+    this.measurePinB.renderOrder = 21;
+    this.helperGroup.add(this.measurePinA, this.measurePinB);
 
     // Studio architectural white-model lighting
     this.hemiLight = new THREE.HemisphereLight(0xf8fbff, 0xd9d4cb, 1.28);
@@ -526,7 +595,39 @@ export class InteriorViewport {
     this.drawStartCad = null;
     this.previewMesh.visible = false;
     this.snapMarker.visible = false;
+    this.clearMeasure();
     this.callbacks.onToolHint?.(null);
+  }
+
+  public clearMeasure() {
+    this.measureStartCad = null;
+    this.measureEndCad = null;
+    this.measureLocked = false;
+    this.measureLine.visible = false;
+    this.measurePinA.visible = false;
+    this.measurePinB.visible = false;
+    this.callbacks.onMeasureUpdate?.(null);
+  }
+
+  private computeSceneBoundsCad(): { cx: number; cy: number; span: number } {
+    if (this.records.length === 0) {
+      return { cx: 0, cy: 0, span: 10 };
+    }
+    const box = new THREE.Box3();
+    for (const r of this.records) {
+      if (r.chunk.category === "ceiling") continue;
+      box.expandByObject(r.mesh);
+    }
+    if (box.isEmpty()) {
+      return { cx: 0, cy: 0, span: 10 };
+    }
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    // Three.js (x, y, z) -> CAD (x, -z)
+    const span = Math.max(size.x, size.z, 4.5);
+    return { cx: center.x, cy: -center.z, span };
   }
 
   /** Switch to Top-Down Plan View directly over the CAD underlay for fast wall/door/window tracing */
@@ -535,13 +636,31 @@ export class InteriorViewport {
     this.options.showCeiling = false;
     this.options.showCadUnderlay = true;
     this.controls.enabled = true;
-    this.camera.position.set(0, 15.5, 0.05);
-    this.controls.target.set(0, 0, 0);
+    const { cx, cy, span } = this.computeSceneBoundsCad();
+    const height = Math.max(span * 1.45, 11.5);
+    this.camera.position.set(cx, height, -cy + 0.04);
+    this.controls.target.set(cx, 0, -cy);
     this.controls.update();
     this.applyCameraLens();
     this.applyOrbitMouseButtons();
     this.underlayGroup.visible = true;
     this.applyVisibilityAndMaterials();
+  }
+
+  public getFloorDropPointCad(): [number, number] {
+    if (this.options.cameraMode === "walk") {
+      const dir = new THREE.Vector3();
+      this.camera.getWorldDirection(dir);
+      const drop = this.camera.position.clone().addScaledVector(dir, 2.0);
+      return [
+        Math.round(drop.x * 20) / 20,
+        Math.round(-drop.z * 20) / 20,
+      ];
+    }
+    return [
+      Math.round(this.controls.target.x * 20) / 20,
+      Math.round(-this.controls.target.z * 20) / 20,
+    ];
   }
 
   public teleportToCadPoint(
@@ -575,8 +694,10 @@ export class InteriorViewport {
     this.options.cameraMode = "orbit";
     this.options.showCeiling = false;
     this.controls.enabled = true;
-    this.camera.position.set(1.5, 11.5, 11.0);
-    this.controls.target.set(0, 0.8, 0);
+    const { cx, cy, span } = this.computeSceneBoundsCad();
+    const dist = Math.max(span * 1.05, 8.5);
+    this.camera.position.set(cx + dist * 0.18, dist * 1.02, -cy + dist * 0.92);
+    this.controls.target.set(cx, 0.7, -cy);
     this.controls.update();
     this.applyCameraLens();
     this.applyOrbitMouseButtons();
@@ -614,7 +735,9 @@ export class InteriorViewport {
     });
     const wrapper = new THREE.Group();
     wrapper.name = `bob-${id}`;
+    wrapper.userData.bobId = id;
     gltf.scene.traverse((obj) => {
+      obj.userData.bobId = id;
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
@@ -624,6 +747,64 @@ export class InteriorViewport {
     this.applyBobWrapperTransform(wrapper, posCad, yawDeg, scale);
     this.bobModelsGroup.add(wrapper);
     this.bobModelObjects.set(id, wrapper);
+    this.selectBobModel(id);
+  }
+
+  /** Lightweight fallback 3D solid when running in browser preview without binary GLB */
+  public upsertBobPlaceholderModel(
+    id: string,
+    sizeM: [number, number, number],
+    colorHex: number,
+    posCad: [number, number, number],
+    yawDeg = 0,
+    scale = 1
+  ) {
+    this.removeBobModel(id);
+    const wrapper = new THREE.Group();
+    wrapper.name = `bob-${id}`;
+    wrapper.userData.bobId = id;
+    const geo = new THREE.BoxGeometry(sizeM[0], sizeM[2], sizeM[1]);
+    const mat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.5,
+      metalness: 0.08,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = sizeM[2] * 0.5;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.bobId = id;
+    wrapper.add(mesh);
+    this.applyBobWrapperTransform(wrapper, posCad, yawDeg, scale);
+    this.bobModelsGroup.add(wrapper);
+    this.bobModelObjects.set(id, wrapper);
+    this.selectBobModel(id);
+  }
+
+  public selectBobModel(id: string | null) {
+    this.selectedBobId = id;
+    this.updateSelectionRing();
+  }
+
+  private updateSelectionRing() {
+    if (!this.selectedBobId) {
+      this.selectionRing.visible = false;
+      return;
+    }
+    const obj = this.bobModelObjects.get(this.selectedBobId);
+    if (!obj) {
+      this.selectionRing.visible = false;
+      return;
+    }
+    const box = new THREE.Box3().setFromObject(obj);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    const radius = Math.max(Math.hypot(size.x, size.z) * 0.55, 0.35);
+    this.selectionRing.scale.set(radius / 0.5, 1, radius / 0.5);
+    this.selectionRing.position.set(center.x, Math.max(box.min.y, 0.025) + 0.01, center.z);
+    this.selectionRing.visible = true;
   }
 
   public updateBobModelTransform(
@@ -635,6 +816,9 @@ export class InteriorViewport {
     const obj = this.bobModelObjects.get(id);
     if (!obj) return;
     this.applyBobWrapperTransform(obj, posCad, yawDeg, scale);
+    if (this.selectedBobId === id) {
+      this.updateSelectionRing();
+    }
   }
 
   public removeBobModel(id: string) {
@@ -652,6 +836,10 @@ export class InteriorViewport {
       }
     });
     this.bobModelObjects.delete(id);
+    if (this.selectedBobId === id) {
+      this.selectedBobId = null;
+      this.selectionRing.visible = false;
+    }
   }
 
   private applyBobWrapperTransform(
@@ -1201,14 +1389,98 @@ export class InteriorViewport {
     }
   };
 
+  private pickBobModelId(e: PointerEvent): string | null {
+    if (this.bobModelObjects.size === 0) return null;
+    const ndc = this.getPointerNdc(e);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.bobModelsGroup.children, true);
+    for (const hit of hits) {
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur) {
+        if (typeof cur.userData?.bobId === "string") {
+          return cur.userData.bobId;
+        }
+        cur = cur.parent;
+      }
+    }
+    return null;
+  }
+
+  private pickFloorRawCad(e: PointerEvent): [number, number] | null {
+    const ndc = this.getPointerNdc(e);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.floorPlane, hit)) return null;
+    return [hit.x, -hit.z];
+  }
+
+  private updateMeasureVisual(a: [number, number], b: [number, number], locked: boolean) {
+    const posAttr = this.measureLine.geometry.getAttribute("position") as THREE.BufferAttribute;
+    posAttr.setXYZ(0, a[0], a[1], 0.06);
+    posAttr.setXYZ(1, b[0], b[1], 0.06);
+    posAttr.needsUpdate = true;
+    this.measureLine.visible = true;
+
+    this.measurePinA.position.set(a[0], a[1], 0.065);
+    this.measurePinA.visible = true;
+    this.measurePinB.position.set(b[0], b[1], 0.065);
+    this.measurePinB.visible = true;
+
+    this.emitMeasureReadout(a, b, locked);
+  }
+
+  private emitMeasureReadout(a: [number, number], b: [number, number], locked: boolean) {
+    if (!this.callbacks.onMeasureUpdate) return;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dist = Math.hypot(dx, dy);
+    const midThree = new THREE.Vector3((a[0] + b[0]) * 0.5, 0.12, -(a[1] + b[1]) * 0.5);
+    midThree.project(this.camera);
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const sx = (midThree.x * 0.5 + 0.5) * w;
+    const sy = (-midThree.y * 0.5 + 0.5) * h;
+    this.callbacks.onMeasureUpdate({
+      distanceM: dist,
+      dxM: Math.abs(dx),
+      dyM: Math.abs(dy),
+      screenPos: [sx, sy],
+      locked,
+    });
+  }
+
   private onPointerDown = (e: PointerEvent) => {
     // Handle Delete tool
     if (this.options.activeTool === "delete" && e.button === 0) {
+      const bobId = this.pickBobModelId(e);
+      if (bobId) {
+        this.callbacks.onDeleteElement?.(bobId);
+        return;
+      }
       const rec = this.pickDeletableRecord(e);
       if (rec) {
         const id = rec.chunk.element_id;
         this.clearDeleteHover();
         this.callbacks.onDeleteElement?.(id);
+      }
+      return;
+    }
+
+    // Handle 3D Ruler / Measure tool
+    if (this.options.activeTool === "measure" && e.button === 0) {
+      const picked = this.pickSnappedCadPoint(e, this.measureStartCad);
+      if (!picked) return;
+      if (!this.measureStartCad || this.measureLocked) {
+        this.measureStartCad = picked.pt;
+        this.measureEndCad = picked.pt;
+        this.measureLocked = false;
+        this.updateMeasureVisual(picked.pt, picked.pt, false);
+        this.callbacks.onToolHint?.("点击第二个点完成测距 · 右键或 Esc 清除");
+      } else {
+        this.measureEndCad = picked.pt;
+        this.measureLocked = true;
+        this.updateMeasureVisual(this.measureStartCad, picked.pt, true);
+        this.callbacks.onToolHint?.("再次点击重新测量 · Esc 退出测距");
       }
       return;
     }
@@ -1239,6 +1511,28 @@ export class InteriorViewport {
       return;
     }
 
+    // Direct 3D selection & floor dragging of placed Bob furniture in Navigate (Orbit) mode
+    if (this.options.activeTool === "navigate" && this.options.cameraMode === "orbit" && e.button === 0) {
+      const hitBob = this.pickBobModelId(e);
+      if (hitBob) {
+        this.selectBobModel(hitBob);
+        this.callbacks.onSelectBobModel?.(hitBob);
+        const obj = this.bobModelObjects.get(hitBob);
+        const floorPt = this.pickFloorRawCad(e);
+        if (obj && floorPt) {
+          this.draggingBobId = hitBob;
+          this.dragOffsetCad = [obj.position.x - floorPt[0], -obj.position.z - floorPt[1]];
+          this.dragBaseZ = obj.position.y;
+          this.controls.enabled = false;
+          this.renderer.domElement.style.cursor = "grabbing";
+        }
+        return;
+      } else if (this.selectedBobId) {
+        this.selectBobModel(null);
+        this.callbacks.onSelectBobModel?.(null);
+      }
+    }
+
     // Walkthrough look drag
     if (this.options.cameraMode === "walk" && e.button === 0) {
       this.isWalkDragging = true;
@@ -1247,6 +1541,25 @@ export class InteriorViewport {
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    // Active Bob furniture drag on floor
+    if (this.draggingBobId) {
+      const floorPt = this.pickFloorRawCad(e);
+      const obj = this.bobModelObjects.get(this.draggingBobId);
+      if (floorPt && obj) {
+        let nx = floorPt[0] + this.dragOffsetCad[0];
+        let ny = floorPt[1] + this.dragOffsetCad[1];
+        if (!e.shiftKey) {
+          // Gentle 5cm magnetic grid snap; hold Shift for continuous precision
+          nx = Math.round(nx * 20) / 20;
+          ny = Math.round(ny * 20) / 20;
+        }
+        obj.position.set(nx, this.dragBaseZ, -ny);
+        this.updateSelectionRing();
+        this.callbacks.onDragBobModel?.(this.draggingBobId, [nx, ny, this.dragBaseZ]);
+      }
+      return;
+    }
+
     // Delete tool hover highlight
     if (this.options.activeTool === "delete") {
       const rec = this.pickDeletableRecord(e);
@@ -1257,7 +1570,24 @@ export class InteriorViewport {
           rec.mesh.material = this.deleteHoverMat;
           this.callbacks.onToolHint?.(`点击左键删除构件：${rec.chunk.element_id}`);
         } else {
-          this.callbacks.onToolHint?.("悬停在任意墙体或门窗上，点击左键删除");
+          this.callbacks.onToolHint?.("悬停在任意墙体、门窗或摆件上，点击左键删除");
+        }
+      }
+      return;
+    }
+
+    // 3D Ruler hover & live distance update
+    if (this.options.activeTool === "measure") {
+      const picked = this.pickSnappedCadPoint(e, this.measureStartCad);
+      if (picked) {
+        this.snapMarker.position.set(picked.pt[0], picked.pt[1], 0.04);
+        (this.snapMarker.material as THREE.MeshBasicMaterial).color.setHex(
+          picked.snapped ? 0x10b981 : 0x2f88ff
+        );
+        this.snapMarker.visible = true;
+        if (this.measureStartCad && !this.measureLocked) {
+          this.measureEndCad = picked.pt;
+          this.updateMeasureVisual(this.measureStartCad, picked.pt, false);
         }
       }
       return;
@@ -1279,6 +1609,12 @@ export class InteriorViewport {
       return;
     }
 
+    // Hover cursor affordance over placed Bob furniture
+    if (this.options.cameraMode === "orbit" && this.bobModelObjects.size > 0) {
+      const hoveredBob = this.pickBobModelId(e);
+      this.renderer.domElement.style.cursor = hoveredBob ? "grab" : "default";
+    }
+
     // Walkthrough look drag
     if (!this.isWalkDragging || this.options.cameraMode !== "walk") return;
     const dx = e.clientX - this.lastPointer.x;
@@ -1295,6 +1631,13 @@ export class InteriorViewport {
   };
 
   private onPointerUp = () => {
+    if (this.draggingBobId) {
+      this.draggingBobId = null;
+      if (this.options.cameraMode === "orbit") {
+        this.controls.enabled = true;
+      }
+      this.renderer.domElement.style.cursor = "grab";
+    }
     this.isWalkDragging = false;
   };
 
@@ -1361,6 +1704,10 @@ export class InteriorViewport {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
+    }
+
+    if (this.measureStartCad && this.measureEndCad && this.measureLine.visible) {
+      this.emitMeasureReadout(this.measureStartCad, this.measureEndCad, this.measureLocked);
     }
 
     if (this.callbacks.onCameraUpdate) {

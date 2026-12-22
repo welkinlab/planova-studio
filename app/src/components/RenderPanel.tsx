@@ -1,12 +1,17 @@
 import React, { useState } from "react";
 import type { BobSceneRenderPayload, BobStatus, ExportedPass } from "../types";
-import { IconSparkles } from "./Icons";
+import { IconDownload, IconSparkles } from "./Icons";
+
+export interface RenderHistoryItem {
+  id: string;
+  label: string;
+  payload: BobSceneRenderPayload;
+}
 
 interface RenderPanelProps {
   bobStatus: BobStatus | null;
   renderMode: "bob" | "ai";
   onChangeRenderMode: (mode: "bob" | "ai") => void;
-  // Bob local path-tracing props
   useGpu: boolean;
   onChangeUseGpu: (v: boolean) => void;
   renderingBob: boolean;
@@ -15,8 +20,9 @@ interface RenderPanelProps {
   bobQuality: string;
   onChangeBobQuality: (q: string) => void;
   bobRender: BobSceneRenderPayload | null;
+  renderHistory: RenderHistoryItem[];
+  onSelectHistoryRender: (item: RenderHistoryItem) => void;
   onRunBobRender: () => void;
-  // AI 4-pass props
   roomName: string;
   onChangeRoomName: (v: string) => void;
   stylePreset: string;
@@ -37,7 +43,7 @@ export const BOB_QUALITIES = [
   { id: "high", label: "高清精渲", meta: "1600×1066 · 96spp", width: 1600, height: 1066, spp: 96 },
 ];
 
-const BOB_STYLES = [
+export const BOB_STYLES = [
   { id: "interior_daylight", label: "自然采光", desc: "真实木地板、织物与玻璃折射" },
   { id: "clay_studio", label: "纯净白模", desc: "建筑模型质感，突出空间体块" },
   { id: "warm_evening", label: "暖调黄昏", desc: "室内氛围灯与落日余晖" },
@@ -55,6 +61,8 @@ export const RenderPanel: React.FC<RenderPanelProps> = ({
   bobQuality,
   onChangeBobQuality,
   bobRender,
+  renderHistory,
+  onSelectHistoryRender,
   onRunBobRender,
   roomName,
   onChangeRoomName,
@@ -73,7 +81,6 @@ export const RenderPanel: React.FC<RenderPanelProps> = ({
 
   return (
     <div className="panel-scroll">
-      {/* Clean 2-way Render Engine Switcher */}
       <section className="panel-sec">
         <div className="segmented-2">
           <button
@@ -160,7 +167,20 @@ export const RenderPanel: React.FC<RenderPanelProps> = ({
           </section>
 
           <section className="panel-sec">
-            <h3>渲染成图</h3>
+            <div className="sec-head-row">
+              <h3>渲染成图</h3>
+              {bobRender?.image_data_url && (
+                <a
+                  className="btn-link-download"
+                  href={bobRender.image_data_url}
+                  download={`planova-render-${Date.now()}.png`}
+                >
+                  <IconDownload size={12} />
+                  <span>保存图片</span>
+                </a>
+              )}
+            </div>
+
             {bobRender && bobRender.image_data_url ? (
               <div className="bob-render-result">
                 <div
@@ -175,6 +195,26 @@ export const RenderPanel: React.FC<RenderPanelProps> = ({
                   <img src={bobRender.image_data_url} alt="本地光追成图" />
                   <span>{bobRender.elapsed_ms} ms · 点击放大</span>
                 </div>
+
+                {renderHistory.length > 1 && (
+                  <div className="render-history-strip">
+                    {renderHistory.map((item) => (
+                      <button
+                        key={item.id}
+                        className={
+                          bobRender.image_data_url === item.payload.image_data_url
+                            ? "history-thumb active"
+                            : "history-thumb"
+                        }
+                        onClick={() => onSelectHistoryRender(item)}
+                        title={item.label}
+                      >
+                        <img src={item.payload.image_data_url} alt={item.label} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {bobRender.saved_path && (
                   <div className="saved-note">已保存：{bobRender.saved_path}</div>
                 )}
@@ -192,7 +232,7 @@ export const RenderPanel: React.FC<RenderPanelProps> = ({
               </div>
             ) : (
               <div className="empty-hint">
-                调整好房间视角与阳光后，点击上方按钮即可直接输出真实光影效果图。
+                选好机位与光照，点击上方按钮即可直接输出真实光影效果图。
               </div>
             )}
           </section>
