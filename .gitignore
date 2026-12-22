@@ -1,0 +1,25 @@
+/target
+node_modules
+app/dist
+app/src-tauri/target
+.DS_Store
+Thumbs.db
+*.log
+*.dxf
+*.dwg
+exports/
+!testdata/**/*.dxf
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Editor directories
+.vscode/
+.idea/

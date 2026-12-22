@@ -1,0 +1,65 @@
+[
+  {
+    "key": "wall_latex_pearl_white",
+    "name_zh": "珍珠白哑光乳胶漆",
+    "aliases": ["白墙", "乳胶漆", "奶油白"],
+    "category": "wall",
+    "preview": { "base_color": "#EFECE6", "roughness": 0.9, "metalness": 0.0 },
+    "prompt_en": "warm matte pearl-white latex painted wall with subtle plaster texture",
+    "segment_color": "#E5E5E5"
+  },
+  {
+    "key": "wall_microcement_warm_grey",
+    "name_zh": "暖灰微水泥",
+    "aliases": ["微水泥", "侘寂墙", "水泥漆"],
+    "category": "wall",
+    "preview": { "base_color": "#BFB9B0", "roughness": 0.82, "metalness": 0.0 },
+    "prompt_en": "warm light-grey seamless microcement wall with hand-troweled matte finish",
+    "segment_color": "#BDBDBD"
+  },
+  {
+    "key": "wall_wood_slat_oak",
+    "name_zh": "原木色竖向木格栅",
+    "aliases": ["木格栅", "木饰面", "原木墙"],
+    "category": "wall_accent",
+    "preview": { "base_color": "#C49A6C", "roughness": 0.72, "metalness": 0.0 },
+    "prompt_en": "vertical natural oak wood slat wall paneling with fine matte grain",
+    "segment_color": "#B8860B"
+  },
+  {
+    "key": "floor_oak_herringbone",
+    "name_zh": "原木人字拼木地板",
+    "aliases": ["人字拼", "木地板", "原木地板"],
+    "category": "floor",
+    "preview": { "base_color": "#C7A479", "roughness": 0.55, "metalness": 0.0 },
+    "prompt_en": "natural light oak herringbone hardwood flooring with satin matte sheen",
+    "segment_color": "#8B5A2B"
+  },
+  {
+    "key": "floor_soft_matte_tile",
+    "name_zh": "浅米灰柔光大砖",
+    "aliases": ["柔光砖", "地砖", "通铺瓷砖"],
+    "category": "floor",
+    "preview": { "base_color": "#D6D1C9", "roughness": 0.35, "metalness": 0.0 },
+    "prompt_en": "large-format warm beige-grey soft-matte porcelain floor tiles with minimal grout lines",
+    "segment_color": "#A9A9A9"
+  },
+  {
+    "key": "sofa_boucle_cream",
+    "name_zh": "米白羊羔绒/棉麻布艺",
+    "aliases": ["奶油沙发", "布艺沙发", "棉麻"],
+    "category": "upholstery",
+    "preview": { "base_color": "#EAE4D9", "roughness": 0.95, "metalness": 0.0 },
+    "prompt_en": "cream off-white textured linen-boucle upholstery fabric",
+    "segment_color": "#D2691E"
+  },
+  {
+    "key": "cabinet_matte_skin_beige",
+    "name_zh": "肤感哑光暖白柜门",
+    "aliases": ["定制柜", "衣柜", "肤感门"],
+    "category": "cabinet",
+    "preview": { "base_color": "#E6E0D4", "roughness": 0.65, "metalness": 0.0 },
+    "prompt_en": "ultra-matte warm beige handleless custom cabinetry doors with crisp shadow-gap seams",
+    "segment_color": "#4682B4"
+  }
+]

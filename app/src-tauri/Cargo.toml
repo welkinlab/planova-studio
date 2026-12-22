@@ -1,0 +1,23 @@
+[package]
+name = "planova-app"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "planova_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+arch-schema.workspace = true
+cad-import.workspace = true
+interior-model.workspace = true
+mesh-gen.workspace = true
+image-gen = { path = "../../crates/image-gen" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

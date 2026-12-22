@@ -1,0 +1,10 @@
+[package]
+name = "mesh-gen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+arch-schema.workspace = true
+earcutr.workspace = true
+glam.workspace = true
+serde.workspace = true
