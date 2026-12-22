@@ -253,3 +253,211 @@ fn apply_command(doc: &mut InteriorDocument, cmd: &Command) -> Result<(), ModelE
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arch_schema::{Room, RoomKind, WallRole};
+
+    fn sample_doc() -> InteriorDocument {
+        let mut doc = InteriorDocument::default();
+        doc.walls.push(Wall {
+            id: "W-001".to_string(),
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(4.0, 0.0),
+            thickness_m: 0.24,
+            height_m: 2.85,
+            base_z_m: 0.0,
+            footprint: None,
+            holes: Vec::new(),
+            role: WallRole::Wall,
+            is_structural: false,
+            layer: "WALL".to_string(),
+            material_key: "wall_latex_pearl_white".to_string(),
+        });
+        doc.walls.push(Wall {
+            id: "W-002".to_string(),
+            start: Point2::new(0.0, 0.0),
+            end: Point2::new(4.0, 0.0),
+            thickness_m: 0.24,
+            height_m: 0.45,
+            base_z_m: 2.40,
+            footprint: None,
+            holes: Vec::new(),
+            role: WallRole::Beam,
+            is_structural: true,
+            layer: "BEAM".to_string(),
+            material_key: "wall_latex_pearl_white".to_string(),
+        });
+        doc.walls.push(Wall {
+            id: "W-003".to_string(),
+            start: Point2::new(1.0, 0.0),
+            end: Point2::new(2.0, 0.0),
+            thickness_m: 0.24,
+            height_m: 0.85,
+            base_z_m: 0.0,
+            footprint: None,
+            holes: Vec::new(),
+            role: WallRole::WindowSill,
+            is_structural: false,
+            layer: "WALL".to_string(),
+            material_key: "wall_latex_pearl_white".to_string(),
+        });
+        doc.rooms.push(Room {
+            id: "R-001".to_string(),
+            name: "客厅".to_string(),
+            kind: RoomKind::LivingRoom,
+            polygon: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(4.0, 0.0),
+                Point2::new(4.0, 4.0),
+                Point2::new(0.0, 4.0),
+            ],
+            floor_material: "floor_oak_herringbone".to_string(),
+            ceiling_height_m: 2.85,
+            baseboard_height_m: 0.08,
+        });
+        doc
+    }
+
+    #[test]
+    fn add_delete_wall_and_undo_redo_cycle() {
+        let mut store = DocumentStore::new(sample_doc());
+        assert_eq!(store.document().walls.len(), 3);
+
+        // Rejects too-short wall
+        let err = store.commit(&Transaction {
+            label: "short".to_string(),
+            commands: vec![Command::AddWall {
+                start: Point2::new(0.0, 0.0),
+                end: Point2::new(0.05, 0.0),
+                thickness_m: 0.2,
+            }],
+        });
+        assert!(matches!(err, Err(ModelError::WallTooShort)));
+
+        // Adds valid wall with clamped thickness and auto-incremented ID W-004
+        store
+            .commit(&Transaction {
+                label: "add wall".to_string(),
+                commands: vec![Command::AddWall {
+                    start: Point2::new(0.0, 1.0),
+                    end: Point2::new(3.0, 1.0),
+                    thickness_m: 1.5, // should clamp to 0.60
+                }],
+            })
+            .expect("commit valid wall");
+        assert_eq!(store.document().walls.len(), 4);
+        let added = store.document().walls.last().unwrap();
+        assert_eq!(added.id, "W-004");
+        assert!((added.thickness_m - 0.60).abs() < 1e-6);
+
+        // Undo & Redo
+        assert!(store.undo());
+        assert_eq!(store.document().walls.len(), 3);
+        assert!(store.redo());
+        assert_eq!(store.document().walls.len(), 4);
+
+        // Delete newly added wall
+        store
+            .commit(&Transaction {
+                label: "delete".to_string(),
+                commands: vec![Command::DeleteWall {
+                    wall_id: "W-004".to_string(),
+                }],
+            })
+            .expect("delete W-004");
+        assert_eq!(store.document().walls.len(), 3);
+        // Redo stack cleared after new commit
+        assert!(!store.redo());
+    }
+
+    #[test]
+    fn add_and_delete_opening_strips_mesh_suffixes() {
+        let mut store = DocumentStore::new(InteriorDocument::default());
+
+        let too_narrow = store.commit(&Transaction {
+            label: "narrow".to_string(),
+            commands: vec![Command::AddOpening {
+                kind: OpeningKind::Door,
+                start: Point2::new(0.0, 0.0),
+                end: Point2::new(0.1, 0.0),
+                sill_height_m: 0.0,
+                height_m: 2.1,
+            }],
+        });
+        assert!(matches!(too_narrow, Err(ModelError::OpeningTooNarrow)));
+
+        store
+            .commit(&Transaction {
+                label: "add win".to_string(),
+                commands: vec![Command::AddOpening {
+                    kind: OpeningKind::Window,
+                    start: Point2::new(0.0, 0.0),
+                    end: Point2::new(1.5, 0.0),
+                    sill_height_m: 0.85,
+                    height_m: 1.55,
+                }],
+            })
+            .expect("add window");
+        assert_eq!(store.document().openings.len(), 1);
+        assert_eq!(store.document().openings[0].id, "O-001");
+
+        // Deleting via "-FRAME" suffix must match O-001
+        store
+            .commit(&Transaction {
+                label: "del win".to_string(),
+                commands: vec![Command::DeleteOpening {
+                    opening_id: "O-001-FRAME".to_string(),
+                }],
+            })
+            .expect("delete via frame suffix");
+        assert!(store.document().openings.is_empty());
+    }
+
+    #[test]
+    fn ceiling_height_updates_roles_and_rejects_invalid_values() {
+        let mut store = DocumentStore::new(sample_doc());
+
+        let bad = store.commit(&Transaction {
+            label: "too low".to_string(),
+            commands: vec![Command::SetGlobalCeilingHeight { height_m: 1.5 }],
+        });
+        assert!(matches!(bad, Err(ModelError::InvalidCeilingHeight(_))));
+
+        store
+            .commit(&Transaction {
+                label: "raise ceiling".to_string(),
+                commands: vec![Command::SetGlobalCeilingHeight { height_m: 3.20 }],
+            })
+            .expect("raise ceiling");
+
+        let doc = store.document();
+        assert!((doc.meta.default_ceiling_height_m - 3.20).abs() < 1e-6);
+        assert!((doc.walls[0].height_m - 3.20).abs() < 1e-6); // Wall raised
+        assert!((doc.walls[1].base_z_m - 2.75).abs() < 1e-6); // Beam lifted (3.20 - 0.45)
+        assert!((doc.walls[2].height_m - 0.85).abs() < 1e-6); // WindowSill untouched
+        assert!((doc.rooms[0].ceiling_height_m - 3.20).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transaction_is_atomic_when_second_command_fails() {
+        let mut store = DocumentStore::new(sample_doc());
+        let res = store.commit(&Transaction {
+            label: "atomic".to_string(),
+            commands: vec![
+                Command::SetSun {
+                    azimuth_deg: 90.0,
+                    altitude_deg: 45.0,
+                },
+                Command::SetWallMaterial {
+                    wall_id: "W-999".to_string(),
+                    material_key: "wood".to_string(),
+                },
+            ],
+        });
+        assert!(matches!(res, Err(ModelError::ElementNotFound(_))));
+        // First command must NOT have mutated store
+        assert!((store.document().sun.azimuth_deg - 215.0).abs() < 1e-6);
+    }
+}

@@ -126,15 +126,20 @@ cargo run --release -p cad-import --bin cad-inspect -- path/to/floorplan.dxf --o
 
 ## 测试与构建
 
-```bash
-# 运行全部 Rust Workspace 单元测试与集成测试
-cargo test --workspace
+项目提供 **L1–L4 四层标准测试流程**（详见 [TESTING.md](TESTING.md)）：
 
-# 前端类型检查与生产构建
-cd app && pnpm build
+```bash
+# 快速自测（L1 静态检查 + L2 Rust/前端全量单测 + 构建）
+./scripts/verify.sh --quick
+
+# 完整回归（额外运行 L3 ego-browser 自动化 E2E 与 1024px 防重叠校验）
+./scripts/verify.sh --full
+
+# 发版验收（全套测试 + L4 桌面端 .app 打包与内置 Bob Sidecar 冒烟验证）
+./scripts/verify.sh --release
 ```
 
-> 注：未放置本地测试 `.dxf` 或未安装 `bob` 时，依赖外部环境的集成测试会自动安全跳过，纯逻辑与安全校验测试在任意环境均可完整运行。
+> 注：未放置本地测试 `.dxf` 时，参考图纸集成测试会自动安全跳过，其余 22+ 项 Rust 单测与前端 Vitest 测试在任意环境均可完整运行。
 
 ---
 

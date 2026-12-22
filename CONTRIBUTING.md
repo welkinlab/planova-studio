@@ -16,14 +16,14 @@
 
 ## 本地开发与验证
 
-提交 PR 前请确保以下命令全部通过：
+提交 PR 前请运行标准测试脚本（详见 [TESTING.md](TESTING.md)）：
 
 ```bash
-# Rust 全量测试（含路径校验与 Bob 桥接测试）
-cargo test --workspace
+# 每日开发 / 提交前必跑（L1 静态检查 + L2 全量单测 + 构建）
+./scripts/verify.sh --quick
 
-# 前端 TypeScript 类型检查与 Vite 打包
-cd app && pnpm build
+# 涉及页面布局或交互改动时，运行含 E2E 布局回归的完整测试
+./scripts/verify.sh --full
 ```
 
 ## 提交规范

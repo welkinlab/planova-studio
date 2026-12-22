@@ -35,10 +35,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
 
-      - name: Build frontend
+      - name: Typecheck, test, and build frontend
         working-directory: app
         run: |
           pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
           pnpm build
 
       - name: Setup Rust toolchain

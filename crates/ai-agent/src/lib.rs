@@ -24,3 +24,22 @@ pub fn build_scene_summary(doc: &InteriorDocument) -> String {
         doc.sun.altitude_deg
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_compact_scene_summary() {
+        let mut doc = InteriorDocument::default();
+        doc.meta.name = "样板间".to_string();
+        doc.meta.default_ceiling_height_m = 2.95;
+        doc.sun.azimuth_deg = 140.0;
+        doc.sun.altitude_deg = 35.0;
+
+        let summary = build_scene_summary(&doc);
+        assert!(summary.contains("样板间"));
+        assert!(summary.contains("2.95m"));
+        assert!(summary.contains("方位 140° 高度 35°"));
+    }
+}
